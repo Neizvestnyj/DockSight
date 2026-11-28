@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from docksight.application.investigations.contracts import (
     ClarificationTurn,
+    ContextBudget,
     InvestigationWorkspace,
     SavedTurn,
     StartTurn,
@@ -93,9 +94,24 @@ def updated_snapshot(current: SavedTurn, update: TurnUpdate, now: datetime) -> S
     _running(current, update.expected_revision)
     return SavedTurn.model_validate(
         current.model_dump()
-        | update.model_dump(exclude={"expected_revision"})
-        | {"revision": current.revision + 1, "updated_at": now}
+        | update.model_dump(exclude={"expected_revision", "context_budget"})
+        | {
+            "revision": current.revision + 1,
+            "updated_at": now,
+            "context_budget": _updated_context_budget(current.context_budget, update.context_budget),
+        }
     )
+
+
+def _updated_context_budget(current: ContextBudget | None, update: ContextBudget | None) -> ContextBudget | None:
+    """Preserve the last confirmed context change across ordinary measurements."""
+    if update is None:
+        return current
+    previous = current.last_context_change if current is not None else None
+    change = update.last_context_change
+    if previous is not None and (change is None or change.sequence <= previous.sequence):
+        return update.model_copy(update={"last_context_change": previous})
+    return update
 
 
 def finished_snapshot(current: SavedTurn, outcome: TurnOutcome, now: datetime) -> SavedTurn:
@@ -105,10 +121,13 @@ def finished_snapshot(current: SavedTurn, outcome: TurnOutcome, now: datetime) -
         raise conflict(message="Completed turns require a validated answer")
     if (outcome.state == "awaiting_selection") != (outcome.selection is not None):
         raise conflict(message="Clarification turns require saved candidates")
+    budget = current.context_budget
+    if budget is not None and budget.state == "compacting":
+        budget = budget.model_copy(update={"state": "ready"})
     return SavedTurn.model_validate(
         current.model_dump()
         | outcome.model_dump(exclude={"expected_revision"})
-        | {"revision": current.revision + 1, "updated_at": now, "finished_at": now}
+        | {"revision": current.revision + 1, "updated_at": now, "finished_at": now, "context_budget": budget}
     )
 
 

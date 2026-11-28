@@ -4,10 +4,13 @@ from uuid import uuid4
 import pytest
 
 from docksight.application.diagnostics.trace import TraceStep
+from docksight.application.events import ContextBudgetEvent
 from docksight.application.investigations.contracts import SavedTurn
 from docksight.application.investigations.errors import HistoryError
+from docksight.application.investigations.lifecycle import updated_snapshot
 from docksight.application.investigations.observations import TurnObservations
 from docksight.application.redaction import Redactor
+from docksight.domain.diagnostics import JsonObject
 
 
 def snapshot() -> SavedTurn:
@@ -92,3 +95,23 @@ def test_error_and_clarification_outcomes_do_not_return_buffered_answers() -> No
         saved,
     )
     assert observations.outcome(0).state == "failed"
+
+
+@pytest.mark.parametrize("used_tokens,measurement", [(None, "unavailable"), (0, "provider")])
+def test_context_observation_distinguishes_unknown_usage_from_zero(used_tokens: int | None, measurement: str) -> None:
+    saved = snapshot()
+    observations = TurnObservations(Redactor())
+    budget: JsonObject = {
+        "used_tokens": used_tokens,
+        "window_tokens": 16384,
+        "scope": "total",
+        "measurement": measurement,
+        "state": "ready",
+        "last_context_change": None,
+    }
+    event: ContextBudgetEvent = {"type": "context.budget", "turn_id": saved.id, "budget": budget}
+    update = observations.consume(event, saved)
+    assert update is not None
+    committed = updated_snapshot(saved, update, datetime.now(UTC))
+    assert committed.revision == 1
+    assert committed.model_dump()["context_budget"] == budget

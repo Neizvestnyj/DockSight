@@ -4,6 +4,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Dates record merges into `master` unless a release date is set separately. Version links show the corresponding changes.
 
+## 1.1.0
+
+### Added
+
+- Expose the accepted model's latest context usage in opt-in saved-turn API responses and live snapshot streams.
+
 ## [1.0.0] - 2026-11-25
 
 ### Added

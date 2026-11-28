@@ -8,7 +8,7 @@ import pytest
 
 from docksight.application.diagnostics.use_case import Diagnostics
 from docksight.application.investigations.contracts import DiagnosticCommand
-from docksight.application.ports.models import ModelMessage, ModelReply, ToolCall
+from docksight.application.ports.models import ModelContext, ModelMessage, ModelReply, ToolCall
 from docksight.application.redaction import Redactor
 from docksight.application.views.schemas import ContainerTarget, GroupTarget
 from docksight.domain.errors import DockSightError, ErrorKind
@@ -47,6 +47,46 @@ async def test_preallocated_diagnostic_run_keeps_plain_context_without_session_m
     returned = await diagnostics.reserve()
     await returned.close()
     await returned.close()
+
+
+@pytest.mark.parametrize(
+    "context,input_tokens,output_tokens,used,window,scope,measurement",
+    [
+        (ModelContext(window_tokens=88000, scope="input"), 13, None, 13, 88000, "input", "provider"),
+        (ModelContext(counts_are_occupancy=False), 20, 3, None, None, "total", "unavailable"),
+        (None, 20, 3, 23, None, "total", "provider"),
+        (None, 9007199254740991, 1, None, None, "total", "unavailable"),
+    ],
+)
+async def test_budget_events_apply_each_replys_occupancy_scope(
+    context: ModelContext | None,
+    input_tokens: int,
+    output_tokens: int | None,
+    used: int | None,
+    window: int | None,
+    scope: str,
+    measurement: str,
+) -> None:
+    model = ScriptedModel(
+        [
+            ModelReply("Ready", input_tokens=input_tokens, output_tokens=output_tokens, context=context),
+            ModelReply('{"summary":"Current evidence","uncertain":true,"evidence_ids":[],"widgets":[]}'),
+        ]
+    )
+    diagnostics = Diagnostics(FakeRuntime(), model, Redactor())
+    events = [event async for event in diagnostic_stream(diagnostics, "alice", "local", "Inspect")]
+    budgets = [event["budget"] for event in events if event["type"] == "context.budget"]
+    assert len(budgets) == 2
+    assert budgets[0] == {
+        "used_tokens": used,
+        "window_tokens": window,
+        "scope": scope,
+        "measurement": measurement,
+        "state": "ready",
+        "last_context_change": None,
+    }
+    assert budgets[1]["used_tokens"] is None
+    assert budgets[1]["measurement"] == "unavailable"
 
 
 async def test_preallocated_run_revalidates_removed_exact_target_without_model_or_fallback() -> None:

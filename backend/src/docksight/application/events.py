@@ -29,6 +29,14 @@ class TraceStepEvent(TypedDict):
     step: JsonObject
 
 
+class ContextBudgetEvent(TypedDict):
+    """Carry one normalized budget update to the saved-turn observer."""
+
+    type: Literal["context.budget"]
+    turn_id: str
+    budget: JsonObject
+
+
 class ToolStarted(TypedDict):
     """Announce a model-selected read-only tool before execution."""
 
@@ -82,6 +90,7 @@ type TurnEvent = (
     TurnStarted
     | TraceStarted
     | TraceStepEvent
+    | ContextBudgetEvent
     | ToolStarted
     | ToolCompleted
     | AnswerReady

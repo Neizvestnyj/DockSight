@@ -2,6 +2,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
+from starlette.responses import JSONResponse
 
 from docksight.adapters.inbound.http.auth import HttpAuthentication, authenticated_principal
 from docksight.adapters.inbound.http.schemas import (
@@ -11,6 +12,7 @@ from docksight.adapters.inbound.http.schemas import (
     InvestigationSearchInput,
     InvestigationWorkspaceInput,
     TurnInput,
+    project_snapshot,
 )
 from docksight.adapters.inbound.http.streaming import SnapshotResponse, authorized_observation
 from docksight.application.investigations.contracts import (
@@ -35,6 +37,7 @@ def actor(request: Request) -> str:
 type Actor = Annotated[str, Depends(actor)]
 type PageLimit = Annotated[int, Query(ge=1, le=50)]
 type Cursor = Annotated[str | None, Query(min_length=1, max_length=1024)]
+type IncludeContextBudget = Annotated[bool, Query(description="Include model context usage in saved turn snapshots.")]
 
 
 def build_investigations_router(history: Investigations, runner: TurnRunner, auth: HttpAuthentication) -> APIRouter:
@@ -66,16 +69,26 @@ def build_investigations_router(history: Investigations, runner: TurnRunner, aut
         """Read matching owned archives without exposing question text in request URLs."""
         return await history.search(actor, value.q, value.limit, value.before)
 
-    @router.get("/investigations/{investigation_id}")
-    async def detail(investigation_id: UUID, actor: Actor) -> InvestigationDetail:
+    @router.get("/investigations/{investigation_id}", response_model=InvestigationDetail)
+    async def detail(
+        investigation_id: UUID, actor: Actor, include_context_budget: IncludeContextBudget = False
+    ) -> JSONResponse:
         """Restore owned metadata, acknowledged workspace, and newest display turns."""
         saved, turns = await history.snapshot(actor, str(investigation_id))
-        return InvestigationDetail(**saved.model_dump(), turns=turns)
+        detail = InvestigationDetail(**saved.model_dump(), turns=turns)
+        return JSONResponse(project_snapshot(detail, include_context_budget))
 
-    @router.get("/investigations/{investigation_id}/turns")
-    async def turns(investigation_id: UUID, actor: Actor, limit: PageLimit = 20, before: Cursor = None) -> TurnPage:
+    @router.get("/investigations/{investigation_id}/turns", response_model=TurnPage)
+    async def turns(
+        investigation_id: UUID,
+        actor: Actor,
+        limit: PageLimit = 20,
+        before: Cursor = None,
+        include_context_budget: IncludeContextBudget = False,
+    ) -> JSONResponse:
         """Page older owned immutable snapshots in display order."""
-        return await history.turns(actor, str(investigation_id), limit, before)
+        saved = await history.turns(actor, str(investigation_id), limit, before)
+        return JSONResponse(project_snapshot(saved, include_context_budget))
 
     @router.patch("/investigations/{investigation_id}/workspace")
     async def patch_workspace(
@@ -92,25 +105,36 @@ def build_investigations_router(history: Investigations, runner: TurnRunner, aut
         await history.delete(actor, str(investigation_id))
         return Response(status_code=204)
 
-    @router.post("/investigations/{investigation_id}/turns", status_code=202)
-    async def submit(investigation_id: UUID, value: TurnInput, request: Request, actor: Actor) -> AcceptedTurn:
+    @router.post("/investigations/{investigation_id}/turns", status_code=202, response_model=AcceptedTurn)
+    async def submit(
+        investigation_id: UUID,
+        value: TurnInput,
+        request: Request,
+        actor: Actor,
+        include_context_budget: IncludeContextBudget = False,
+    ) -> JSONResponse:
         """Return only after the receipt commits and its retained worker is registered."""
-        return await runner.submit(actor, value.command(investigation_id), request.state.request_id)
+        accepted = await runner.submit(actor, value.command(investigation_id), request.state.request_id)
+        return JSONResponse(project_snapshot(accepted, include_context_budget), status_code=202)
 
-    @router.get("/turns/{turn_id}")
-    async def turn(turn_id: UUID, actor: Actor) -> SavedTurn:
+    @router.get("/turns/{turn_id}", response_model=SavedTurn)
+    async def turn(turn_id: UUID, actor: Actor, include_context_budget: IncludeContextBudget = False) -> JSONResponse:
         """Read the authoritative saved revision without preparing actions or generating."""
-        return await history.archive.read_turn(actor, str(turn_id))
+        saved = await history.archive.read_turn(actor, str(turn_id))
+        return JSONResponse(project_snapshot(saved, include_context_budget))
 
     @router.get("/turns/{turn_id}/events", response_class=SnapshotResponse, response_model=None)
-    async def observe(turn_id: UUID, request: Request, actor: Actor) -> SnapshotResponse:
+    async def observe(
+        turn_id: UUID, request: Request, actor: Actor, include_context_budget: IncludeContextBudget = False
+    ) -> SnapshotResponse:
         """Attach a bounded observer after checking ownership and capacity before response headers."""
         source, initial = await authorized_observation(runner, actor, str(turn_id))
-        return SnapshotResponse(source, initial, auth, request, actor)
+        return SnapshotResponse(source, initial, auth, request, actor, include_context_budget=include_context_budget)
 
-    @router.post("/turns/{turn_id}/cancel")
-    async def cancel(turn_id: UUID, actor: Actor) -> SavedTurn:
+    @router.post("/turns/{turn_id}/cancel", response_model=SavedTurn)
+    async def cancel(turn_id: UUID, actor: Actor, include_context_budget: IncludeContextBudget = False) -> JSONResponse:
         """Explicitly stop accepted work and return its persisted terminal winner."""
-        return await runner.cancel(actor, str(turn_id))
+        saved = await runner.cancel(actor, str(turn_id))
+        return JSONResponse(project_snapshot(saved, include_context_budget))
 
     return router

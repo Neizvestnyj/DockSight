@@ -217,6 +217,27 @@ Errors bound code to 64 and message to 512 characters. Storage failures return 5
 Capacity returns `history_capacity` before an oversized answer can be published.
 See [storage limits](configuration.md#process-state-and-recovery).
 
+### Context usage
+
+Pass `include_context_budget=true` when reading an investigation or its turn pages, submitting a turn, reading or
+cancelling a turn, or observing `/turns/{id}/events`. Each saved turn in the response includes `context_budget`.
+The field is `null` until usage is recorded and is omitted when the flag is absent or false. Idempotent submissions
+return the current saved measurement. The legacy `/chat/turns` stream keeps its existing event shapes.
+
+| Field                 | Meaning                                                                        |
+| --------------------- | ------------------------------------------------------------------------------ |
+| `used_tokens`         | Latest request's measured or estimated usage. Can be zero or `null`.           |
+| `window_tokens`       | Verified limit for the same scope, or `null` when unknown.                      |
+| `scope`               | `total` for a shared input and output window, or `input` for a separate limit.  |
+| `measurement`         | `provider`, `estimate`, or `unavailable`.                                      |
+| `state`               | `ready` or `compacting`. Terminal snapshots always return `ready`.              |
+| `last_context_change` | Last completed context change, or `null`.                                       |
+
+Each context change has a rising turn-local `sequence` and a `kind` of `summarized`, `provider_compacted`, or
+`trimmed`. Its nullable `before_tokens` and `after_tokens` are reported together only for comparable inputs.
+Trace and progress updates preserve the latest usage and context change. A newer measurement can replace the usage
+while retaining the change marker. A terminal read restores the budget after disconnection without opening SSE.
+
 The display archive is independent of model context. Only successful question/validated-summary pairs enter the next
 turn's plain context, bounded to ten whole pairs and 32,000 characters. Every new turn collects fresh runtime evidence.
 

@@ -4,7 +4,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel, mod
 
 from docksight.application.diagnostics.trace import TraceStep
 from docksight.application.model_catalog import ModelSelection
-from docksight.application.ports.models import ModelMessage
+from docksight.application.ports.models import ContextScope, ModelMessage
 from docksight.application.views.schemas import ContainerTarget, DiagnosisResponse, GroupTarget, TargetSelection
 
 type Identifier = Annotated[str, Field(pattern=r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")]
@@ -12,6 +12,10 @@ type Label = Annotated[str, Field(min_length=1, max_length=128)]
 type Target = Annotated[GroupTarget | ContainerTarget, Field(discriminator="kind")]
 type TurnState = Literal["running", "completed", "awaiting_selection", "failed", "stopped", "interrupted"]
 SNAPSHOT_BYTES: Final = 2 * 1024 * 1024
+MAX_CONTEXT_TOKENS: Final = 9007199254740991
+
+type ContextTokens = Annotated[int, Field(strict=True, ge=0, le=MAX_CONTEXT_TOKENS)]
+type PositiveContextTokens = Annotated[int, Field(strict=True, ge=1, le=MAX_CONTEXT_TOKENS)]
 
 
 class FrozenContract(BaseModel):
@@ -133,6 +137,26 @@ class TurnProgress(FrozenContract):
     state: Literal["running", "succeeded", "failed"]
 
 
+class ContextChange(FrozenContract):
+    """Identify the last confirmed context change and any comparable input counts."""
+
+    sequence: Annotated[int, Field(strict=True, ge=1, le=MAX_CONTEXT_TOKENS)]
+    kind: Literal["summarized", "provider_compacted", "trimmed"]
+    before_tokens: ContextTokens | None = None
+    after_tokens: ContextTokens | None = None
+
+
+class ContextBudget(FrozenContract):
+    """Expose only bounded context usage and safe state for the accepted model."""
+
+    used_tokens: ContextTokens | None = None
+    window_tokens: PositiveContextTokens | None = None
+    scope: ContextScope
+    measurement: Literal["provider", "estimate", "unavailable"]
+    state: Literal["ready", "compacting"] = "ready"
+    last_context_change: ContextChange | None = None
+
+
 class SavedTurn(FrozenContract):
     """Own the versioned public turn snapshot independently of database schema revisions."""
 
@@ -156,6 +180,7 @@ class SavedTurn(FrozenContract):
     progress: tuple[TurnProgress, ...] = Field(default=(), max_length=100)
     progress_truncated: bool = False
     trace: tuple[TraceStep, ...] = Field(default=(), max_length=133)
+    context_budget: ContextBudget | None = None
     answer: DiagnosisResponse | None = None
     selection: TargetSelection | None = None
     error: TurnError | None = None
@@ -228,6 +253,7 @@ class TurnUpdate(FrozenContract):
     progress: tuple[TurnProgress, ...] = Field(default=(), max_length=100)
     progress_truncated: bool = False
     trace: tuple[TraceStep, ...] = Field(default=(), max_length=133)
+    context_budget: ContextBudget | None = None
 
 
 class TurnOutcome(FrozenContract):

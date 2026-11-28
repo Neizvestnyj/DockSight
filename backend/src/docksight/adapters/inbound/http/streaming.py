@@ -12,6 +12,7 @@ from starlette.types import Receive, Scope, Send
 
 from docksight.adapters.inbound.http.auth import AuthenticationError, HttpAuthentication
 from docksight.adapters.inbound.http.errors import safe_stack
+from docksight.adapters.inbound.http.schemas import project_snapshot
 from docksight.application.events import TurnEvent
 from docksight.application.investigations.contracts import SavedTurn
 from docksight.application.investigations.runner import TurnRunner
@@ -115,13 +116,15 @@ async def encode_snapshots(
     request: Request,
     actor: str,
     heartbeat: float = 10,
+    *,
+    include_context_budget: bool = False,
 ) -> AsyncGenerator[str]:
     """Publish committed snapshots while revalidating authority independently of retained work."""
     pending: asyncio.Task[SavedTurn] | None = None
     try:
         saved = initial
         await _revalidate_actor(auth, request, actor)
-        yield _snapshot_frame(saved)
+        yield _snapshot_frame(saved, include_context_budget)
         if saved.state != "running":
             return
         pending = asyncio.create_task(_next_snapshot(source))
@@ -133,7 +136,7 @@ async def encode_snapshots(
                 continue
             job, pending = pending, None
             saved = job.result()
-            yield _snapshot_frame(saved)
+            yield _snapshot_frame(saved, include_context_budget)
             if saved.state != "running":
                 return
             pending = asyncio.create_task(_next_snapshot(source))
@@ -158,9 +161,13 @@ class SnapshotResponse(StreamingResponse):
         request: Request,
         actor: str,
         status_code: int = 200,
+        *,
+        include_context_budget: bool = False,
     ) -> None:
         """Configure unbuffered versioned SSE without taking ownership of the diagnostic job."""
-        self.snapshots = encode_snapshots(source, initial, auth, request, actor)
+        self.snapshots = encode_snapshots(
+            source, initial, auth, request, actor, include_context_budget=include_context_budget
+        )
         self.source = source
         super().__init__(
             self.snapshots,
@@ -184,9 +191,10 @@ async def _next_snapshot(source: AsyncIterator[SavedTurn]) -> SavedTurn:
     return await anext(source)
 
 
-def _snapshot_frame(saved: SavedTurn) -> str:
+def _snapshot_frame(saved: SavedTurn, include_context_budget: bool) -> str:
     """Encode the stored originating request ID and committed revision without observer substitution."""
-    return f"event: turn.snapshot\nid: {saved.revision}\ndata: {saved.model_dump_json()}\n\n"
+    data = json.dumps(project_snapshot(saved, include_context_budget), ensure_ascii=False, separators=(",", ":"))
+    return f"event: turn.snapshot\nid: {saved.revision}\ndata: {data}\n\n"
 
 
 async def _authorize_stream(auth: HttpAuthentication | None, request: Request | None) -> None:
