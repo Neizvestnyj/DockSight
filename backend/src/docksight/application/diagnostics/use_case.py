@@ -22,7 +22,7 @@ from docksight.application.diagnostics.tools import DiagnosticTools, tool_specs
 from docksight.application.diagnostics.trace import DiagnosticTrace, schema_issues
 from docksight.application.events import ContextBudgetEvent, TurnEvent
 from docksight.application.investigations.contracts import MAX_CONTEXT_TOKENS, ContextBudget, DiagnosticCommand
-from docksight.application.ports.models import ModelContext, ModelMessage, ModelPort, ModelReply, ToolCall
+from docksight.application.ports.models import ModelMessage, ModelPort, ModelReply, ToolCall
 from docksight.application.ports.runtime import RuntimeReadPort
 from docksight.application.ports.state import ActionOrigin
 from docksight.application.redaction import Redactor
@@ -70,7 +70,6 @@ class Diagnostics:
         log_bytes: int = 65536,
         concurrency: int = 4,
         model_identity: tuple[str, str] | None = None,
-        model_context: ModelContext | None = None,
     ) -> None:
         """Bind ports and configure turn concurrency, budgets, and timeouts."""
         self.runtime = runtime
@@ -84,14 +83,12 @@ class Diagnostics:
         self.log_bytes = log_bytes
         self._slots = asyncio.Semaphore(concurrency)
         self.model_identity = model_identity
-        self.model_context = model_context or ModelContext()
 
-    def with_model(self, model: ModelPort, identity: tuple[str, str], context: ModelContext | None = None) -> Self:
+    def with_model(self, model: ModelPort, identity: tuple[str, str]) -> Self:
         """Share actions, redaction, and global capacity with an immutable turn selection."""
         selected = copy(self)
         selected.model = model
         selected.model_identity = identity
-        selected.model_context = context or ModelContext()
         return selected
 
     async def reserve(self) -> DiagnosticLease:
@@ -310,14 +307,13 @@ class Diagnostics:
 
     def _context_budget(self, turn_id: str, reply: ModelReply) -> ContextBudgetEvent:
         """Publish bounded occupancy for this reply without accumulating earlier calls."""
-        context = reply.context or self.model_context
-        count = reply.occupied_tokens(context)
+        context = reply.context
+        count, window = (context.used_tokens, context.window_tokens) if context is not None else (None, None)
         used = count if count is not None and 0 <= count <= MAX_CONTEXT_TOKENS else None
-        window = context.window_tokens
         budget = ContextBudget(
             used_tokens=used,
             window_tokens=window if window is not None and 0 < window <= MAX_CONTEXT_TOKENS else None,
-            scope=context.scope,
+            scope=context.scope if context is not None else "total",
             measurement="provider" if used is not None else "unavailable",
         )
         return {

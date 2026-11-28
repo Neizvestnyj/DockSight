@@ -5,7 +5,7 @@ from openai import APIStatusError, APITimeoutError, AsyncOpenAI, OpenAIError
 from openai.types.responses import Response, ResponseInputParam, ResponseTextConfigParam, ToolParam
 
 from docksight.adapters.outbound.models.common import parse_object, provider_error, strict_schema
-from docksight.application.ports.models import ModelMessage, ModelReply, ToolCall, ToolSpec
+from docksight.application.ports.models import ModelContext, ModelMessage, ModelReply, ToolCall, ToolSpec
 from docksight.domain.diagnostics import JsonObject
 from docksight.domain.errors import DockSightError, ErrorKind
 
@@ -33,12 +33,15 @@ def _reply(response: Response) -> ModelReply:
             calls.append(ToolCall(item.call_id, item.name, parse_object(item.arguments)))
         if item.type == "message" and any(block.type == "refusal" for block in item.content):
             raise DockSightError("model_refusal", "Model declined this request", ErrorKind.VALIDATION)
+    input_tokens = response.usage.input_tokens if response.usage else None
+    output_tokens = response.usage.output_tokens if response.usage else None
     return ModelReply(
         response.output_text,
         tuple(calls),
         tuple(parse_object(item.model_dump(mode="json", by_alias=True, exclude_none=True)) for item in response.output),
-        response.usage.input_tokens if response.usage else None,
-        response.usage.output_tokens if response.usage else None,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        context=ModelContext.shared_window(input_tokens, output_tokens),
     )
 
 

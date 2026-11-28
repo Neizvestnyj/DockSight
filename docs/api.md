@@ -234,9 +234,14 @@ return the current saved measurement. The legacy `/chat/turns` stream keeps its 
 | `last_context_change` | Last completed context change, or `null`.                                       |
 
 Each context change has a rising turn-local `sequence` and a `kind` of `summarized`, `provider_compacted`, or
-`trimmed`. Its nullable `before_tokens` and `after_tokens` are reported together only for comparable inputs.
+`trimmed`. Its `before_tokens` and `after_tokens` are both present for comparable counts or both `null`.
 Trace and progress updates preserve the latest usage and context change. A newer measurement can replace the usage
 while retaining the change marker. A terminal read restores the budget after disconnection without opening SSE.
+
+Ollama reports processed usage against its configured window. OpenAI Responses and Anthropic Messages report
+shared-window usage with their respective cache accounting. Google's Gemini endpoint reports input usage. The window
+stays `null` when its limit is unknown. Generic compatible endpoints retain their reported counts in the trace and
+return `unavailable` for context usage.
 
 The display archive is independent of model context. Only successful question/validated-summary pairs enter the next
 turn's plain context, bounded to ten whole pairs and 32,000 characters. Every new turn collects fresh runtime evidence.

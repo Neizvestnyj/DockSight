@@ -35,7 +35,12 @@ async def test_anthropic_tool_results_use_native_message_blocks() -> None:
                 ],
                 "stop_reason": "tool_use",
                 "stop_sequence": None,
-                "usage": {"input_tokens": 10, "output_tokens": 4},
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 4,
+                    "cache_creation_input_tokens": 30,
+                    "cache_read_input_tokens": 20,
+                },
             },
         )
 
@@ -62,6 +67,9 @@ async def test_anthropic_tool_results_use_native_message_blocks() -> None:
         )
         result = await model.complete([ModelMessage("system", "Read only"), ModelMessage("user", "Inspect")], [tool])
         assert result.tool_calls[0].id == "tool_1"
+        assert (result.input_tokens, result.output_tokens) == (10, 4)
+        assert result.context is not None
+        assert (result.context.scope, result.context.used_tokens) == ("total", 64)
         await model.complete(
             [
                 ModelMessage("assistant", result.content, result.tool_calls, native=result.native),

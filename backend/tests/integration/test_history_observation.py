@@ -21,7 +21,7 @@ from docksight.application.events import ContextBudgetEvent, TurnEvent
 from docksight.application.investigations.contracts import DiagnosticCommand, QuestionTurn, StartTurn
 from docksight.application.investigations.lifecycle import input_digest
 from docksight.application.investigations.observations import TurnObservations
-from docksight.application.ports.models import ModelMessage, ModelReply, ToolSpec
+from docksight.application.ports.models import ModelContext, ModelMessage, ModelReply, ToolSpec
 from docksight.application.redaction import Redactor
 from docksight.bootstrap import Components, Settings, build_components
 from docksight.domain.diagnostics import JsonObject
@@ -67,6 +67,7 @@ class BlockingModel:
             else "Ready",
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            context=ModelContext.shared_window(input_tokens, output_tokens, window_tokens=16384),
         )
 
 

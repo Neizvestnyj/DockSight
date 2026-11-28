@@ -99,6 +99,29 @@ async def test_gemini_tool_signature_survives_tool_result_and_structured_output(
     assert payloads[1]["response_format"]["type"] == "json_schema"
     assert final.content == '{"summary":"OK"}'
     assert (final.input_tokens, final.output_tokens) == (12, 4)
+    assert final.context is not None
+    assert (final.context.scope, final.context.used_tokens, final.context.window_tokens) == ("input", 12, None)
+
+
+async def test_compatible_proxy_preserves_counters_without_claiming_occupancy() -> None:
+    payload = {
+        "id": "chatcmpl_1",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "gemini-2.5-flash-lite",
+        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Ready"}}],
+        "usage": {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 20},
+    }
+    async with AsyncOpenAI(
+        api_key="test",
+        base_url="https://generativelanguage.googleapis.com.proxy.test/v1beta/openai/",
+        max_retries=0,
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json=payload))),
+    ) as client:
+        model = CompatibleModel(client, "gemini-2.5-flash-lite", require_tool_signatures=True)
+        result = await model.complete([ModelMessage("user", "Inspect containers")])
+    assert (result.input_tokens, result.output_tokens) == (12, 4)
+    assert result.context is None
 
 
 async def test_gemini_marks_server_precollected_tools_without_model_signatures() -> None:

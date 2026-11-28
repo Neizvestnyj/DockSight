@@ -52,10 +52,10 @@ async def test_preallocated_diagnostic_run_keeps_plain_context_without_session_m
 @pytest.mark.parametrize(
     "context,input_tokens,output_tokens,used,window,scope,measurement",
     [
-        (ModelContext(window_tokens=88000, scope="input"), 13, None, 13, 88000, "input", "provider"),
-        (ModelContext(counts_are_occupancy=False), 20, 3, None, None, "total", "unavailable"),
-        (None, 20, 3, 23, None, "total", "provider"),
-        (None, 9007199254740991, 1, None, None, "total", "unavailable"),
+        (ModelContext(scope="input", used_tokens=13, window_tokens=88000), 13, None, 13, 88000, "input", "provider"),
+        (ModelContext(scope="input", window_tokens=88000), 20, 3, None, 88000, "input", "unavailable"),
+        (None, 20, 3, None, None, "total", "unavailable"),
+        (ModelContext.shared_window(9007199254740991, 1), 9007199254740991, 1, None, None, "total", "unavailable"),
     ],
 )
 async def test_budget_events_apply_each_replys_occupancy_scope(
@@ -87,6 +87,14 @@ async def test_budget_events_apply_each_replys_occupancy_scope(
     }
     assert budgets[1]["used_tokens"] is None
     assert budgets[1]["measurement"] == "unavailable"
+    trace = next(
+        event["step"]
+        for event in events
+        if event["type"] == "trace.step"
+        and event["step"]["operation"] == "collect_evidence"
+        and event["step"]["state"] == "succeeded"
+    )
+    assert (trace["input_tokens"], trace["output_tokens"]) == (input_tokens, output_tokens)
 
 
 async def test_preallocated_run_revalidates_removed_exact_target_without_model_or_fallback() -> None:

@@ -5,7 +5,7 @@ from anthropic import AnthropicError, APIStatusError, APITimeoutError, AsyncAnth
 from anthropic.types import Message, MessageParam, OutputConfigParam, ToolUnionParam
 
 from docksight.adapters.outbound.models.common import parse_object, provider_error, strict_schema
-from docksight.application.ports.models import ModelMessage, ModelReply, ToolCall, ToolSpec
+from docksight.application.ports.models import ModelContext, ModelMessage, ModelReply, ToolCall, ToolSpec
 from docksight.domain.diagnostics import JsonObject
 from docksight.domain.errors import DockSightError, ErrorKind
 
@@ -38,6 +38,8 @@ def _reply(response: Message) -> ModelReply:
         raise DockSightError("model_refusal", "Model declined this request", ErrorKind.VALIDATION)
     if response.stop_reason == "max_tokens":
         raise DockSightError("model_truncated", "Model output exceeded its token limit", ErrorKind.DEPENDENCY)
+    usage = response.usage
+    context_input = usage.input_tokens + (usage.cache_read_input_tokens or 0) + (usage.cache_creation_input_tokens or 0)
     return ModelReply(
         "".join(block.text for block in response.content if block.type == "text"),
         tuple(
@@ -48,8 +50,9 @@ def _reply(response: Message) -> ModelReply:
         tuple(
             parse_object(block.model_dump(mode="json", by_alias=True, exclude_none=True)) for block in response.content
         ),
-        response.usage.input_tokens,
-        response.usage.output_tokens,
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        context=ModelContext.shared_window(context_input, usage.output_tokens),
     )
 
 

@@ -1,6 +1,7 @@
 import json
 from collections.abc import Sequence
-from typing import Any, Literal, cast
+from dataclasses import replace
+from typing import Any, Final, Literal, cast
 
 from openai import APIStatusError, APITimeoutError, AsyncOpenAI, OpenAIError
 from openai.types.chat import (
@@ -12,9 +13,11 @@ from openai.types.chat import (
 from openai.types.shared_params import ResponseFormatJSONSchema, ResponseFormatText
 
 from docksight.adapters.outbound.models.common import parse_object, provider_error, strict_schema
-from docksight.application.ports.models import ModelMessage, ModelReply, ToolCall, ToolSpec
+from docksight.application.ports.models import ModelContext, ModelMessage, ModelReply, ToolCall, ToolSpec
 from docksight.domain.diagnostics import JsonObject
 from docksight.domain.errors import DockSightError, ErrorKind
+
+GEMINI_OPENAI_BASE_URL: Final = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
 
 def _messages(messages: Sequence[ModelMessage], require_tool_signatures: bool) -> list[dict[str, Any]]:
@@ -154,7 +157,10 @@ class CompatibleModel:
                 temperature=0,
                 stream=False,
             )
-            return _reply(response, schema is not None and self.structured_output == "tool")
+            reply = _reply(response, schema is not None and self.structured_output == "tool")
+            if str(self.client.base_url) == GEMINI_OPENAI_BASE_URL:
+                return replace(reply, context=ModelContext(scope="input", used_tokens=reply.input_tokens))
+            return reply
         except APIStatusError as exc:
             raise provider_error(exc.status_code) from exc
         except APITimeoutError as exc:

@@ -39,7 +39,13 @@ async def test_responses_preserves_native_reasoning_and_call_ids() -> None:
                 "model": "gpt-test",
                 "status": "completed",
                 "output": output,
-                "usage": {"input_tokens": 9, "output_tokens": 3, "total_tokens": 12},
+                "usage": {
+                    "input_tokens": 9,
+                    "input_tokens_details": {"cached_tokens": 6},
+                    "output_tokens": 3,
+                    "output_tokens_details": {"reasoning_tokens": 2},
+                    "total_tokens": 12,
+                },
             },
         )
 
@@ -64,6 +70,8 @@ async def test_responses_preserves_native_reasoning_and_call_ids() -> None:
         result = await model.complete([ModelMessage("user", "Inspect")], [tool])
         assert result.tool_calls[0].id == "call_1"
         assert result.tool_calls[0].arguments == {"container_id": "abc"}
+        assert result.context is not None
+        assert (result.context.scope, result.context.used_tokens) == ("total", 12)
         await model.complete(
             [
                 ModelMessage("user", "Inspect"),

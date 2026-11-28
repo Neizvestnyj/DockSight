@@ -63,17 +63,19 @@ async def test_ollama_parses_tools_and_sends_native_schema() -> None:
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(reply), base_url="http://ollama") as client:
-        model = OllamaModel(client, "test-model")
+        model = OllamaModel(client, "test-model", context_length=24576)
         tool = ToolSpec("inspect_container", "Inspect", {"type": "object", "properties": {}})
         result = await model.complete([ModelMessage("user", "Inspect worker")], [tool])
         assert result.tool_calls[0].arguments == {"container_id": "abc"}
         assert result.input_tokens == 8
+        assert result.context is not None
+        assert (result.context.scope, result.context.used_tokens, result.context.window_tokens) == ("total", 11, 24576)
         assert requests[0]["stream"] is False
         assert requests[0]["think"] is False
-        assert requests[0]["options"].get("num_ctx") == 16384
+        assert requests[0]["options"].get("num_ctx") == 24576
         await model.complete([ModelMessage("user", "Respond")], schema={"type": "object"})
         assert requests[1]["format"] == {"type": "object"}
-        assert requests[1]["options"].get("num_ctx") == 16384
+        assert requests[1]["options"].get("num_ctx") == 24576
 
 
 @pytest.mark.parametrize(

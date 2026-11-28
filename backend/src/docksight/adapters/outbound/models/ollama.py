@@ -7,7 +7,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from docksight.adapters.outbound.models.common import parse_object, provider_error
-from docksight.application.ports.models import ModelMessage, ModelReply, ToolCall, ToolSpec
+from docksight.application.ports.models import ModelContext, ModelMessage, ModelReply, ToolCall, ToolSpec
 from docksight.domain.diagnostics import JsonObject
 from docksight.domain.errors import DockSightError, ErrorKind
 
@@ -86,6 +86,9 @@ def _reply(data: object, max_tokens: int, context_length: int) -> ModelReply:
         calls,
         input_tokens=validated.prompt_eval_count,
         output_tokens=validated.eval_count,
+        context=ModelContext.shared_window(
+            validated.prompt_eval_count, validated.eval_count, window_tokens=context_length
+        ),
     )
 
 

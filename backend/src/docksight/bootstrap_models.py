@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Final, Literal
 
 from docksight.adapters.outbound.models.anthropic import AnthropicModel
 from docksight.adapters.outbound.models.catalog import ModelCatalog
-from docksight.adapters.outbound.models.compatible import CompatibleModel
+from docksight.adapters.outbound.models.compatible import GEMINI_OPENAI_BASE_URL, CompatibleModel
 from docksight.adapters.outbound.models.ollama import OllamaModel
 from docksight.adapters.outbound.models.openai import OpenAIModel
 from docksight.adapters.outbound.models.status import ModelAvailability
@@ -35,7 +35,7 @@ BASES: Final = {
     "ollama": "http://127.0.0.1:11434",
     "openai": "https://api.openai.com/v1/",
     "anthropic": "https://api.anthropic.com/",
-    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/",
+    "gemini": GEMINI_OPENAI_BASE_URL,
 }
 
 

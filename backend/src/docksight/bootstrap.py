@@ -17,7 +17,7 @@ from docksight.adapters.outbound.audit import JsonAudit
 from docksight.adapters.outbound.docker.hosts import load_hosts
 from docksight.adapters.outbound.docker.runtime import DockerRuntime
 from docksight.adapters.outbound.models.anthropic import AnthropicModel
-from docksight.adapters.outbound.models.compatible import CompatibleModel
+from docksight.adapters.outbound.models.compatible import GEMINI_OPENAI_BASE_URL, CompatibleModel
 from docksight.adapters.outbound.models.ollama import OllamaModel
 from docksight.adapters.outbound.models.openai import OpenAIModel
 from docksight.adapters.outbound.models.status import ModelAvailability
@@ -31,7 +31,7 @@ from docksight.application.investigations.service import Investigations
 from docksight.application.model_catalog import ModelSelection
 from docksight.application.model_choices import ModelChoices
 from docksight.application.ports.browser_sessions import BrowserSessionStore
-from docksight.application.ports.models import ModelContext, ModelPort
+from docksight.application.ports.models import ModelPort
 from docksight.application.ports.runtime import RuntimeMutationPort, RuntimeReadPort
 from docksight.application.ports.state import ActionStore
 from docksight.application.ports.status import ModelStatusPort
@@ -274,7 +274,7 @@ def _openai_model(
         raise ValueError("Configure DOCKSIGHT_MODEL_API_KEY or OPENAI_API_KEY")
     base_url = settings.model_base_url
     if settings.provider == "gemini":
-        base_url = base_url or "https://generativelanguage.googleapis.com/v1beta/openai/"
+        base_url = base_url or GEMINI_OPENAI_BASE_URL
     client = AsyncOpenAI(
         api_key=key,
         base_url=base_url,
@@ -409,7 +409,6 @@ def build_components(
         settings.action_ttl,
         settings.action_timeout,
     )
-    model_contexts = {"ollama": ModelContext(window_tokens=settings.ollama_context_length)}
     diagnostics = Diagnostics(
         reader,
         model,
@@ -422,7 +421,6 @@ def build_components(
         settings.log_bytes,
         settings.max_concurrent_turns,
         model_identity=(settings.provider, settings.model),
-        model_context=model_contexts.get(settings.provider),
     )
 
     from docksight.bootstrap_models import build_choices
@@ -440,10 +438,7 @@ def build_components(
         identity = selection or choices.providers.default
         selected_model, _ = await choices.select(identity)
         return SelectedDiagnostics(
-            diagnostics.with_model(
-                selected_model, (identity.provider, identity.model), model_contexts.get(identity.provider)
-            ),
-            identity,
+            diagnostics.with_model(selected_model, (identity.provider, identity.model)), identity
         )
 
     runner = TurnRunner(investigations, state.turns, selected_diagnostics, redactor)

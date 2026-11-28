@@ -145,6 +145,13 @@ class ContextChange(FrozenContract):
     before_tokens: ContextTokens | None = None
     after_tokens: ContextTokens | None = None
 
+    @model_validator(mode="after")
+    def require_comparable_pair(self) -> Self:
+        """Require both counts when the producer supplies a comparable measurement."""
+        if (self.before_tokens is None) != (self.after_tokens is None):
+            raise ValueError("Context change counts must be supplied together")
+        return self
+
 
 class ContextBudget(FrozenContract):
     """Expose only bounded context usage and safe state for the accepted model."""

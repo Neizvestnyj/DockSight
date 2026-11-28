@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Literal, Protocol, Self
 
 from docksight.domain.diagnostics import JsonObject
 
@@ -39,16 +39,24 @@ class ModelMessage:
 
 @dataclass(frozen=True)
 class ModelContext:
-    """Describe a verified context limit and how this reply's usage relates to it."""
+    """Carry an adapter's verified occupancy measurement and matching limit."""
 
+    scope: ContextScope
+    used_tokens: int | None = None
     window_tokens: int | None = None
-    scope: ContextScope = "total"
-    counts_are_occupancy: bool = True
+
+    @classmethod
+    def shared_window(
+        cls, input_tokens: int | None, output_tokens: int | None, *, window_tokens: int | None = None
+    ) -> Self:
+        """Measure a shared window using verified input and output from one request."""
+        used = input_tokens + output_tokens if input_tokens is not None and output_tokens is not None else None
+        return cls(scope="total", used_tokens=used, window_tokens=window_tokens)
 
 
 @dataclass(frozen=True)
 class ModelReply:
-    """Return normalized output, tool calls, replay data, and token usage."""
+    """Return normalized output, raw usage counters, and optional adapter-verified occupancy."""
 
     content: str
     tool_calls: tuple[ToolCall, ...] = ()
@@ -56,14 +64,6 @@ class ModelReply:
     input_tokens: int | None = None
     output_tokens: int | None = None
     context: ModelContext | None = None
-
-    def occupied_tokens(self, context: ModelContext) -> int | None:
-        """Use the latest request's reported counts when they measure the selected scope."""
-        if not context.counts_are_occupancy or self.input_tokens is None:
-            return None
-        if context.scope == "input":
-            return self.input_tokens
-        return self.input_tokens + self.output_tokens if self.output_tokens is not None else None
 
 
 class ModelPort(Protocol):
