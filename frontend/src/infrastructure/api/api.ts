@@ -182,7 +182,9 @@ export class ApiClient implements Transport, HistoryTransport {
   async investigation(id: string, signal: AbortSignal) {
     const detail = investigationDetailSchema
       .refine((row) => row.id === id)
-      .parse(await (await this.send(`/investigations/${encodeURIComponent(id)}`, { signal })).json());
+      .parse(
+        await (await this.send(`/investigations/${encodeURIComponent(id)}?${contextBudgetQuery}`, { signal })).json(),
+      );
     if (
       detail.turns.items.some(
         (row) => 'investigation_id' in row && (row.investigation_id !== id || row.host !== detail.host),
@@ -194,13 +196,9 @@ export class ApiClient implements Transport, HistoryTransport {
 
   /** Page older snapshots in chronological display order. */
   async olderTurns(id: string, before: string, signal: AbortSignal) {
+    const params = new URLSearchParams({ limit: '20', before, ...contextBudget });
     const page = turnPageSchema.parse(
-      await (
-        await this.send(
-          `/investigations/${encodeURIComponent(id)}/turns?${new URLSearchParams({ limit: '20', before })}`,
-          { signal },
-        )
-      ).json(),
+      await (await this.send(`/investigations/${encodeURIComponent(id)}/turns?${params}`, { signal })).json(),
     );
     if (page.items.some((row) => 'investigation_id' in row && row.investigation_id !== id))
       throw new Error('History response is outside the selected scope.');
@@ -230,7 +228,7 @@ export class ApiClient implements Transport, HistoryTransport {
       .refine((row) => row.snapshot.investigation_id === id)
       .parse(
         await (
-          await this.send(`/investigations/${encodeURIComponent(id)}/turns`, {
+          await this.send(`/investigations/${encodeURIComponent(id)}/turns?${contextBudgetQuery}`, {
             method: 'POST',
             body: JSON.stringify(startTurnSchema.parse(input)),
             signal,
@@ -243,12 +241,16 @@ export class ApiClient implements Transport, HistoryTransport {
   async turn(id: string, signal: AbortSignal) {
     return savedTurnSchema
       .refine((row) => row.id === id)
-      .parse(await (await this.send(`/turns/${encodeURIComponent(id)}`, { signal })).json());
+      .parse(await (await this.send(`/turns/${encodeURIComponent(id)}?${contextBudgetQuery}`, { signal })).json());
   }
 
   /** Attach an observer without admitting another diagnostic turn. */
   async observeTurn(id: string, receive: (snapshot: SavedTurn) => void, signal: AbortSignal) {
-    const response = await this.send(`/turns/${encodeURIComponent(id)}/events`, { signal }, 240_000);
+    const response = await this.send(
+      `/turns/${encodeURIComponent(id)}/events?${contextBudgetQuery}`,
+      { signal },
+      240_000,
+    );
     if (!response.headers.get('content-type')?.includes('text/event-stream'))
       throw new Error('Unsupported observation response.');
     await consumeSnapshots(response, (snapshot) => {
@@ -261,7 +263,14 @@ export class ApiClient implements Transport, HistoryTransport {
   async cancelTurn(id: string) {
     return savedTurnSchema
       .refine((row) => row.id === id)
-      .parse(await (await this.send(`/turns/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}' })).json());
+      .parse(
+        await (
+          await this.send(`/turns/${encodeURIComponent(id)}/cancel?${contextBudgetQuery}`, {
+            method: 'POST',
+            body: '{}',
+          })
+        ).json(),
+      );
   }
 
   /** List configured hosts without accepting a Docker connection URL. */
@@ -393,6 +402,9 @@ export class ApiClient implements Transport, HistoryTransport {
     );
   }
 }
+
+const contextBudget = { include_context_budget: 'true' };
+const contextBudgetQuery = new URLSearchParams(contextBudget);
 
 /** Encode the configured host and exact container identity into a read-only route. */
 function containerPath(host: string, id: string): string {

@@ -1,5 +1,78 @@
 import type { SavedTurn, TurnPage } from '../../../shared/contracts/investigation-contracts';
-import type { Turn } from './turns';
+import type { ModelSelection } from '../../../shared/contracts/model-contracts';
+import type { ContextReading, Turn } from './turns';
+
+type Snapshot = TurnPage['items'][number];
+
+/** Keep committed data authoritative while accepting a richer view of the same revision. */
+export function mergeSavedTurn(previous: SavedTurn | undefined, incoming: SavedTurn): SavedTurn {
+  if (!previous) return incoming;
+  if (incoming.revision < previous.revision) return previous;
+  if (incoming.revision === previous.revision)
+    return !previous.context_budget && incoming.context_budget
+      ? { ...previous, context_budget: incoming.context_budget }
+      : previous;
+
+  const budget = incoming.context_budget ?? previous.context_budget;
+  if (!budget) return incoming;
+  const knownChange = previous.context_budget?.last_context_change;
+  const lastChange =
+    knownChange && knownChange.sequence > (budget.last_context_change?.sequence ?? 0)
+      ? knownChange
+      : budget.last_context_change;
+  return {
+    ...incoming,
+    context_budget: {
+      ...budget,
+      state: incoming.state === 'running' ? budget.state : 'ready',
+      last_context_change: lastChange,
+    },
+  };
+}
+
+/** Merge a refreshed or paginated archive without letting weaker rows replace committed snapshots. */
+export function mergeTurnPage(previous: Snapshot[], incoming: Snapshot[], older = false): Snapshot[] {
+  const byId = new Map((older ? incoming : previous).map((row) => [row.id, row]));
+  const previousById = new Map(previous.map((row) => [row.id, row]));
+  if (older) for (const row of previous) byId.set(row.id, row);
+  for (const row of incoming) {
+    const before = previousById.get(row.id);
+    byId.set(
+      row.id,
+      'state' in row ? mergeSavedTurn(before && 'state' in before ? before : undefined, row) : (before ?? row),
+    );
+  }
+  const combined = [...byId.values()];
+  return combined.length === previous.length && combined.every((row, index) => row === previous[index])
+    ? previous
+    : combined;
+}
+
+/** Use the accepted attempt while running and the newest loaded matching measurement once idle. */
+export function savedContextReading(
+  snapshots: Snapshot[],
+  activeTurnId: string | null,
+  selected?: ModelSelection,
+): ContextReading {
+  if (activeTurnId) {
+    const current = snapshots.find((row): row is SavedTurn => row.id === activeTurnId && 'state' in row);
+    return { model: current?.model ?? undefined, budget: current?.context_budget ?? undefined };
+  }
+  if (!selected) return {};
+  const candidates = snapshots.filter(
+    (row): row is SavedTurn =>
+      'state' in row &&
+      row.state !== 'running' &&
+      Boolean(row.context_budget) &&
+      row.model?.provider === selected.provider &&
+      row.model.model === selected.model,
+  );
+  const latest = candidates.reduce<SavedTurn | undefined>(
+    (newest, row) => (newest && Date.parse(newest.created_at) > Date.parse(row.created_at) ? newest : row),
+    undefined,
+  );
+  return { model: selected, budget: latest?.context_budget ?? undefined };
+}
 
 /** Group clarification attempts under one original question without discarding attempt metadata. */
 export function projectSavedTurns(snapshots: TurnPage['items']): Turn[] {

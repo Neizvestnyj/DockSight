@@ -10,7 +10,7 @@ import type {
   TurnEvent,
   TurnInput,
 } from './contracts';
-import type { HistoryTransport } from './investigation-contracts';
+import type { ContextBudget, HistoryTransport } from './investigation-contracts';
 import type { ModelCatalog, ModelProviders, ModelSelection, ProviderId } from './model-contracts';
 import type { ContainerSearchResult, SearchPage } from './search-contracts';
 
@@ -33,7 +33,12 @@ export interface Transport {
   container(host: string, id: string, signal: AbortSignal): Promise<Container>;
   logs(host: string, id: string, signal: AbortSignal): Promise<LogBatch>;
   stats(host: string, id: string, signal: AbortSignal): Promise<Metrics>;
-  diagnose(input: TurnInput, receive: (event: TurnEvent) => void, signal: AbortSignal): Promise<void>;
+  diagnose(
+    input: TurnInput,
+    receive: (event: TurnEvent) => void,
+    signal: AbortSignal,
+    simulateContext?: (model: ModelSelection, budget: ContextBudget) => void,
+  ): Promise<void>;
   action(id: string): Promise<Action>;
   execute(id: string, key: string): Promise<Action>;
 }

@@ -420,7 +420,12 @@ export class DemoClient implements Transport {
   }
 
   /** Emit a visibly simulated diagnostic stream, including model, tool, and validation trace steps. */
-  async diagnose(input: TurnInput, receive: (event: TurnEvent) => void, signal: AbortSignal) {
+  async diagnose(
+    input: TurnInput,
+    receive: (event: TurnEvent) => void,
+    signal: AbortSignal,
+    simulateContext?: Parameters<Transport['diagnose']>[3],
+  ) {
     if (this.fault === 'offline') throw new Error('Demo: connection lost before the diagnostic stream opened.');
     const envelope = { schema_version: 1 as const, request_id: crypto.randomUUID(), turn_id: crypto.randomUUID() };
     receive({ ...envelope, type: 'turn.started', session_id: input.session_id ?? crypto.randomUUID() });
@@ -431,6 +436,16 @@ export class DemoClient implements Transport {
         ? ['inspect_group']
         : ['inspect_container', 'get_container_logs', 'list_stacks', 'get_container_env'];
     const trace = demoTrace(envelope, receive, input.model_selection);
+    const model = input.model_selection ?? { provider: 'ollama', model: 'qwen3.5:9b' };
+    const context = {
+      used_tokens: 2_400,
+      window_tokens: 16_384,
+      scope: 'total',
+      measurement: 'estimate',
+      state: 'ready',
+      last_context_change: null,
+    } as const;
+    simulateContext?.(model, context);
     const collected = trace('model', 'collect_evidence');
     await delay(signal);
     collected({
@@ -460,6 +475,7 @@ export class DemoClient implements Transport {
       receive({ ...envelope, type: 'tool.completed', tool, ok: true });
     }
     const finalized = trace('model', 'final_response');
+    simulateContext?.(model, { ...context, used_tokens: 5_800 });
     await delay(signal);
     if (this.fault === 'stream') {
       finalized({ code: 'provider_timeout' });

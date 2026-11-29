@@ -34,7 +34,10 @@ test('finds a question outside both initial pages and opens its exact saved answ
       },
     });
   });
-  await page.route(`**/api/v1/turns/${old.id}`, (route) => route.fulfill({ json: old }));
+  await page.route(
+    (url) => url.pathname === `/api/v1/turns/${old.id}`,
+    (route) => route.fulfill({ json: old }),
+  );
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Archived question 1' })).toBeVisible();
   await openSidebar(page);

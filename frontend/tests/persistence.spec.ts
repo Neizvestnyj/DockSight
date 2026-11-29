@@ -115,13 +115,16 @@ test('lost acceptance delivery recovers through saved reads without resubmitting
   await persistent.block('model');
   await persistent.login(page);
   let posts = 0;
-  await page.route('**/investigations/*/turns', async (route) => {
-    if (route.request().method() !== 'POST') return route.continue();
-    posts++;
-    const response = await route.fetch();
-    expect(response.status()).toBe(202);
-    await route.abort('failed');
-  });
+  await page.route(
+    (url) => /^\/api\/v1\/investigations\/[^/]+\/turns$/.test(url.pathname),
+    async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      posts++;
+      const response = await route.fetch();
+      expect(response.status()).toBe(202);
+      await route.abort('failed');
+    },
+  );
   await page.getByRole('textbox').fill('Inspect worker');
   await page.getByRole('button', { name: 'Investigate', exact: true }).click();
   await persistent.marker('model.entered');
@@ -142,13 +145,17 @@ test('observer reconnection reads the accepted turn without automatic submission
   let observers = 0;
   let submissions = 0;
   page.on('request', (request) => {
-    if (request.method() === 'POST' && /\/investigations\/[^/]+\/turns$/.test(request.url())) submissions++;
+    if (request.method() === 'POST' && /\/investigations\/[^/]+\/turns$/.test(new URL(request.url()).pathname))
+      submissions++;
   });
-  await page.route('**/turns/*/events', async (route) => {
-    observers++;
-    if (observers === 1) await route.abort('connectionreset');
-    else await route.continue();
-  });
+  await page.route(
+    (url) => /^\/api\/v1\/turns\/[^/]+\/events$/.test(url.pathname),
+    async (route) => {
+      observers++;
+      if (observers === 1) await route.abort('connectionreset');
+      else await route.continue();
+    },
+  );
   await page.getByRole('textbox').fill('Inspect worker');
   await page.getByRole('button', { name: 'Investigate', exact: true }).click();
   await persistent.marker('model.entered');
