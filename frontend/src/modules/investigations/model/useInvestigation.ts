@@ -36,7 +36,7 @@ export function useInvestigation(
         ...transient,
         error: '',
         errorSource: 'client' as const,
-        contextAnnouncement: undefined,
+        contextAnnouncements: [],
         observing: false,
         older: async () => {},
         nextCursor: null,

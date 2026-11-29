@@ -15,7 +15,7 @@ export function QuestionComposer({
   setDraft,
   host,
   context,
-  contextAnnouncement,
+  contextAnnouncements,
   demo,
   blockedReason,
   running,
@@ -29,7 +29,7 @@ export function QuestionComposer({
   setDraft: (value: string) => void;
   host: string;
   context: ContextReading;
-  contextAnnouncement?: ContextAnnouncement;
+  contextAnnouncements: readonly ContextAnnouncement[];
   demo: boolean;
   blockedReason?: MessageKey;
   running: boolean;
@@ -99,7 +99,7 @@ export function QuestionComposer({
                 ? `${draft.length.toLocaleString(locale)} / ${Number(4000).toLocaleString(locale)}`
                 : t('Ctrl / ⌘ + Enter to send')}
             </span>
-            <ContextBudgetIndicator reading={context} announcement={contextAnnouncement} demo={demo} />
+            <ContextBudgetIndicator reading={context} announcements={contextAnnouncements} demo={demo} />
             {running ? (
               <button type="button" className={`primary ${controlStyles['primary']}`} onClick={stop}>
                 <Square size={12} />

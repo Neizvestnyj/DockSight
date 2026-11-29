@@ -8,8 +8,8 @@ Dates record merges into `master` unless a release date is set separately. Versi
 
 ### Added
 
-- Show the accepted model's context usage and compaction status in the composer, backed by opt-in saved-turn API
-  responses and live snapshot streams.
+- Show the accepted model's context usage and announce context compaction in the composer using opt-in saved-turn
+  API responses and live snapshot streams.
 
 ## [1.0.0] - 2026-11-25
 

@@ -469,7 +469,7 @@ export function Investigation({
         setDraft={setDraft}
         host={host}
         context={investigation.contextReading(selectedModel)}
-        contextAnnouncement={investigation.contextAnnouncement}
+        contextAnnouncements={investigation.contextAnnouncements}
         demo={demo}
         blockedReason={blockedReason}
         running={running}

@@ -32,7 +32,7 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
   const [snapshots, setSnapshots] = useState<TurnPage['items']>(detail?.turns.items ?? []);
   const committed = useRef(snapshots);
   const [activeTurnId, setActiveTurnId] = useState(detail?.active_turn_id ?? null);
-  const [contextAnnouncement, setContextAnnouncement] = useState<ContextAnnouncement>();
+  const [contextAnnouncements, setContextAnnouncements] = useState<ContextAnnouncement[]>([]);
   const [nextCursor, setNextCursor] = useState(detail?.turns.next_cursor ?? null);
   const [error, setError] = useState('');
   const [errorSource, setErrorSource] = useState<'server' | 'client'>('client');
@@ -69,12 +69,17 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
     setActiveTurnId(turnId);
   }, []);
 
-  /** Announce only newly committed changes from an already active observation lease. */
+  /** Announce changes beyond the restored baseline or from an already hydrated observation. */
   const announceChange = useCallback((previous: SavedTurn | undefined, current: SavedTurn) => {
-    if (!active.current || hydratedObserver.current !== active.current || runningId.current !== current.id) return;
+    const baseline = previous?.context_budget;
+    if (!active.current || runningId.current !== current.id) return;
+    if (hydratedObserver.current !== active.current && !baseline) return;
     const change = current.context_budget?.last_context_change;
-    if (change && change.sequence > (previous?.context_budget?.last_context_change?.sequence ?? 0))
-      setContextAnnouncement({ turnId: current.id, change });
+    if (!change || change.sequence <= (baseline?.last_context_change?.sequence ?? 0)) return;
+    setContextAnnouncements((reported) => [
+      ...(reported[0]?.turnId === current.id ? reported : []),
+      { turnId: current.id, change },
+    ]);
   }, []);
 
   useEffect(() => {
@@ -317,16 +322,19 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
   async function stop() {
     if (!history || !runningId.current) return;
     const target = runningId.current;
+    const controller = active.current;
     const epoch = generation.current;
     try {
       const result = await history.cancelTurn(target);
       if (generation.current === epoch) {
         const accepted = receive(result, target);
-        if (accepted.state !== 'running' && observedId.current === target) active.current?.abort();
+        if (accepted.state !== 'running' && observedId.current === target && active.current === controller)
+          controller?.abort();
         saved?.changed();
       }
     } catch {
-      if (generation.current === epoch) setError('Could not stop the diagnosis. Check the saved turn.');
+      if (generation.current === epoch && active.current === controller && runningId.current === target)
+        setError('Could not stop the diagnosis. Check the saved turn.');
     }
   }
 
@@ -356,7 +364,7 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
     running: submitting || activeTurnId !== null,
     contextReading: (model?: ModelSelection) =>
       submitting && !activeTurnId ? { model } : savedContextReading(snapshots, activeTurnId, model),
-    contextAnnouncement,
+    contextAnnouncements,
     run,
     chooseTarget,
     stop,
@@ -364,6 +372,7 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
       active.current?.abort();
       generation.current++;
       setOwner(null);
+      setContextAnnouncements([]);
       commit([]);
     },
     example: (_answer: Answer, _query: string) => {

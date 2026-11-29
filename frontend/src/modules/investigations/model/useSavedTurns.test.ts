@@ -261,6 +261,62 @@ it('keeps cancellation ownership on a newer refreshed turn when an older Stop re
   expect(cancellations).toEqual([first.id, second.id]);
 });
 
+it.each([false, true])('keeps a pending local submission when an older Stop settles (failure=%s)', async (fails) => {
+  const api = new ApiClient();
+  const first = snapshot({ state: 'running', revision: 0, finished_at: null });
+  const terminal = { ...first, state: 'completed' as const, revision: 1 };
+  const second = snapshot({ state: 'running', revision: 0, finished_at: null, query: 'Next question' });
+  vi.spyOn(api, 'turn').mockImplementation(async (id) => (id === first.id ? first : second));
+  let publish!: (row: SavedTurn) => void;
+  const observe = vi.spyOn(api, 'observeTurn').mockImplementation(async (id, receive, signal) => {
+    if (id === first.id) publish = receive;
+    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+  });
+  let settleStop!: () => void;
+  vi.spyOn(api, 'cancelTurn').mockImplementation(
+    () =>
+      new Promise((resolve, reject) => {
+        settleStop = () => {
+          if (fails) reject(new Error('Old Stop failed'));
+          else resolve(terminal);
+        };
+      }),
+  );
+  let accept!: () => void;
+  const submit = vi.spyOn(api, 'startTurn').mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        accept = () => resolve({ snapshot: second, created: true });
+      }),
+  );
+  const saved = context([first]);
+  const { result } = renderHook(() => useSavedTurns(api, 'local', undefined, saved));
+  await waitFor(() => expect(observe).toHaveBeenCalledOnce());
+  let stopping!: Promise<void>;
+  act(() => {
+    stopping = result.current.stop();
+  });
+  await act(async () => publish(terminal));
+  expect(result.current.running).toBe(false);
+  let starting!: Promise<void>;
+  act(() => {
+    starting = result.current.run(second.query);
+  });
+  await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+  await act(async () => {
+    settleStop();
+    await stopping;
+  });
+  expect(submit.mock.calls[0]?.[2].aborted).toBe(false);
+  expect(result.current.error).toBe('');
+  await act(async () => {
+    accept();
+    await starting;
+  });
+  await waitFor(() => expect(observe.mock.calls[1]?.[0]).toBe(second.id));
+  expect(result.current.running).toBe(true);
+});
+
 it('preserves server-authored admission errors even when their text matches local copy', async () => {
   const api = new ApiClient();
   vi.spyOn(api, 'startTurn').mockRejectedValue(
@@ -430,6 +486,7 @@ it('enriches a missing same-revision budget without replacing another field or l
     publish(updated);
     publish({ ...running, state: 'completed', finished_at: running.created_at });
     publish({ ...running, revision: 2 });
+    publish({ ...running, revision: 2, context_budget: { ...contextBudget, used_tokens: 1 } });
     rerender({ saved: context([refreshed, { ...running, revision: 2 }]) });
   });
   expect(result.current.turns[0]?.attempts).toEqual([updated]);
@@ -438,6 +495,18 @@ it('enriches a missing same-revision budget without replacing another field or l
   expect(cancel).toHaveBeenCalledExactlyOnceWith(running.id);
   expect(result.current.running).toBe(false);
   expect(result.current.turns[0]?.attempts).toEqual([{ ...updated, state: 'stopped', revision: 3 }]);
+
+  const enrichedTerminal = {
+    ...running,
+    state: 'stopped' as const,
+    revision: 3,
+    query: 'Ignore this duplicate terminal field',
+    context_budget: { ...contextBudget, used_tokens: 13_000 },
+  };
+  await act(async () => {
+    rerender({ saved: context([enrichedTerminal]) });
+  });
+  expect(result.current.turns[0]?.attempts).toEqual([{ ...enrichedTerminal, query: running.query }]);
 });
 
 it('announces a new active context change from a refreshed detail without replaying the restored change', async () => {
@@ -457,14 +526,63 @@ it('announces a new active context change from a refreshed detail without replay
     initialProps: { saved: context([restored]) },
   });
   await waitFor(() => expect(result.current.observing).toBe(true));
-  expect(result.current.contextAnnouncement).toBeUndefined();
+  expect(result.current.contextAnnouncements).toEqual([]);
   await act(async () => {
     rerender({ saved: context([changed]) });
   });
-  const announcement = result.current.contextAnnouncement;
-  expect(announcement).toEqual({ turnId: changed.id, change: nextChange });
+  const announcements = result.current.contextAnnouncements;
+  expect(announcements).toEqual([{ turnId: changed.id, change: nextChange }]);
   await act(async () => publish({ ...changed, revision: 3 }));
-  expect(result.current.contextAnnouncement).toBe(announcement);
+  expect(result.current.contextAnnouncements).toBe(announcements);
+});
+
+it.each([undefined, 0, 1])('uses baseline %s to decide whether the first active read announces', async (baseline) => {
+  const api = new ApiClient();
+  const change = { sequence: 1, kind: 'summarized', before_tokens: 11_800, after_tokens: 6_000 } as const;
+  const priorBudget =
+    baseline === undefined ? undefined : { ...contextBudget, last_context_change: baseline ? change : null };
+  const restored = {
+    ...snapshot({ state: 'running', revision: 1, finished_at: null }),
+    context_budget: priorBudget,
+  };
+  const nextChange = { ...change, sequence: (baseline ?? 0) + 1 };
+  vi.spyOn(api, 'turn').mockResolvedValue({
+    ...restored,
+    revision: 2,
+    context_budget: { ...contextBudget, last_context_change: nextChange },
+  });
+  vi.spyOn(api, 'observeTurn').mockImplementation(async (_id, _receive, signal) => {
+    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+  });
+  const saved = context([restored]);
+  const { result } = renderHook(() => useSavedTurns(api, 'local', undefined, saved));
+  await waitFor(() => expect(result.current.observing).toBe(true));
+  const expected = baseline === undefined ? [] : [{ turnId: restored.id, change: nextChange }];
+  expect(result.current.contextAnnouncements).toEqual(expected);
+});
+
+it('keeps distinct context changes received within one batch', async () => {
+  const api = new ApiClient();
+  const running = snapshot({ state: 'running', revision: 1, finished_at: null });
+  vi.spyOn(api, 'turn').mockResolvedValue(running);
+  let publish!: (row: SavedTurn) => void;
+  vi.spyOn(api, 'observeTurn').mockImplementation(async (_id, receive, signal) => {
+    publish = receive;
+    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+  });
+  const saved = context([running]);
+  const { result } = renderHook(() => useSavedTurns(api, 'local', undefined, saved));
+  await waitFor(() => expect(result.current.observing).toBe(true));
+  const first = { sequence: 1, kind: 'summarized', before_tokens: 12_000, after_tokens: 6_000 } as const;
+  const second = { ...first, sequence: 2, kind: 'trimmed', after_tokens: 4_000 } as const;
+  await act(async () => {
+    publish({ ...running, revision: 2, context_budget: { ...contextBudget, last_context_change: first } });
+    publish({ ...running, revision: 3, context_budget: { ...contextBudget, last_context_change: second } });
+  });
+  expect(result.current.contextAnnouncements).toEqual([
+    { turnId: running.id, change: first },
+    { turnId: running.id, change: second },
+  ]);
 });
 
 it.each([

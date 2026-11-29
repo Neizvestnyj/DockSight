@@ -3,15 +3,14 @@ import type { ModelSelection } from '../../../shared/contracts/model-contracts';
 import type { ContextReading, Turn } from './turns';
 
 type Snapshot = TurnPage['items'][number];
+const carriedBudget = Symbol('carriedBudget');
+type MergedSavedTurn = SavedTurn & { [carriedBudget]?: true };
 
 /** Keep committed data authoritative while accepting a richer view of the same revision. */
-export function mergeSavedTurn(previous: SavedTurn | undefined, incoming: SavedTurn): SavedTurn {
+export function mergeSavedTurn(previous: MergedSavedTurn | undefined, incoming: SavedTurn): SavedTurn {
   if (!previous) return incoming;
   if (incoming.revision < previous.revision) return previous;
-  if (incoming.revision === previous.revision)
-    return !previous.context_budget && incoming.context_budget
-      ? { ...previous, context_budget: incoming.context_budget }
-      : previous;
+  if (incoming.revision === previous.revision) return enrichSavedTurn(previous, incoming);
 
   const budget = incoming.context_budget ?? previous.context_budget;
   if (!budget) return incoming;
@@ -20,7 +19,7 @@ export function mergeSavedTurn(previous: SavedTurn | undefined, incoming: SavedT
     knownChange && knownChange.sequence > (budget.last_context_change?.sequence ?? 0)
       ? knownChange
       : budget.last_context_change;
-  return {
+  const merged: SavedTurn = {
     ...incoming,
     context_budget: {
       ...budget,
@@ -28,6 +27,14 @@ export function mergeSavedTurn(previous: SavedTurn | undefined, incoming: SavedT
       last_context_change: lastChange,
     },
   };
+  if (!incoming.context_budget) Object.defineProperty(merged, carriedBudget, { value: true });
+  return merged;
+}
+
+/** Replace a missing or carried measurement while preserving the rest of this revision. */
+function enrichSavedTurn(previous: MergedSavedTurn, incoming: SavedTurn): SavedTurn {
+  if (!incoming.context_budget || (previous.context_budget && !previous[carriedBudget])) return previous;
+  return { ...previous, context_budget: incoming.context_budget };
 }
 
 /** Merge a refreshed or paginated archive without letting weaker rows replace committed snapshots. */

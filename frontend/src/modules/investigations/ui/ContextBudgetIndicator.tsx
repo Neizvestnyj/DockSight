@@ -14,11 +14,11 @@ function changeLabel(change: ContextChange) {
 /** Show a compact occupancy ring with labelled measurement and context-change details. */
 export function ContextBudgetIndicator({
   reading,
-  announcement,
+  announcements = [],
   demo,
 }: {
   reading: ContextReading;
-  announcement?: ContextAnnouncement;
+  announcements?: readonly ContextAnnouncement[];
   demo: boolean;
 }) {
   const { t } = useLocale();
@@ -31,12 +31,18 @@ export function ContextBudgetIndicator({
         <ContextDetails reading={reading} demo={demo} />
       </Hint>
       {!demo && (
-        <span role="status" aria-label={t('Context changes')} className={sharedStyles['sr-only']}>
-          {announcement && (
+        <span
+          role="status"
+          aria-atomic="false"
+          aria-relevant="additions"
+          aria-label={t('Context changes')}
+          className={sharedStyles['sr-only']}
+        >
+          {announcements.map((announcement) => (
             <span key={`${announcement.turnId}:${announcement.change.sequence}`}>
               {t(changeLabel(announcement.change))}
             </span>
-          )}
+          ))}
         </span>
       )}
     </>
