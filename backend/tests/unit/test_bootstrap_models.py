@@ -4,13 +4,50 @@ import json
 import httpx2
 import pytest
 from openai import AsyncOpenAI
+from pydantic import ValidationError
 
 from docksight.adapters.outbound.models.openai import OpenAIModel
 from docksight.adapters.outbound.models.status import ModelAvailability
 from docksight.application.model_catalog import ModelSelection
-from docksight.application.ports.models import ModelMessage
-from docksight.bootstrap import Settings, build_components
+from docksight.application.ports.models import BudgetedModel, ModelMessage
+from docksight.bootstrap import ConfiguredModelLimit, Settings, build_components
 from tests.fakes import FakeRuntime, ScriptedModel
+
+
+async def test_context_configuration_uses_only_the_effective_endpoint_and_model() -> None:
+    settings = Settings(
+        provider="compatible",
+        model="local-model",
+        model_base_url="http://proxy.test/v1/",
+        state_backend="memory",
+        api_token="test-operator-token-at-least-24-characters",
+        model_context_limits={
+            "http://proxy.test/v1": {"local-model": ConfiguredModelLimit(window_tokens=8000, output_tokens=1024)},
+            "http://other.test/v1": {"local-model": ConfiguredModelLimit(window_tokens=64000, output_tokens=4096)},
+        },
+        _env_file=None,
+    )
+    runtime = FakeRuntime()
+    components = build_components(settings, reader=runtime, writer=runtime)
+    try:
+        model = components.diagnostics.model
+        assert isinstance(model, BudgetedModel)
+        limits = await model.assess([ModelMessage("user", "Check the worker")])
+        assert limits.input_limit == 8000 and limits.output_limit == 1024
+    finally:
+        await components.close()
+
+
+def test_context_configuration_rejects_conflicting_endpoint_and_output_limits() -> None:
+    with pytest.raises(ValidationError, match="Shared context windows"):
+        ConfiguredModelLimit(scope="total", window_tokens=8192, output_tokens=1024)
+    limit = ConfiguredModelLimit(window_tokens=8000)
+    with pytest.raises(ValidationError, match="Duplicate model context endpoint"):
+        Settings(
+            api_token="test-operator-token-at-least-24-characters",
+            model_context_limits={"http://proxy.test/v1": {"local": limit}, "http://proxy.test/v1/": {"local": limit}},
+            _env_file=None,
+        )
 
 
 async def test_secondary_selections_share_clients_and_redact_all_configured_keys() -> None:

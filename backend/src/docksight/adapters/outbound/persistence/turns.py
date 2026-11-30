@@ -1,7 +1,5 @@
-import json
 from datetime import datetime
 
-from pydantic import TypeAdapter
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
@@ -24,6 +22,7 @@ from docksight.adapters.outbound.persistence.rows import (
 from docksight.application.investigations.contracts import (
     AcceptedTurn,
     ClarificationTurn,
+    ContextHistory,
     InvestigationWorkspace,
     SavedTurn,
     StartTurn,
@@ -40,15 +39,7 @@ from docksight.application.investigations.lifecycle import (
     finished_snapshot,
     updated_snapshot,
 )
-from docksight.application.ports.models import ModelMessage
 from docksight.domain.errors import ErrorKind
-
-
-def context_json(context: tuple[ModelMessage, ...]) -> str:
-    """Serialize only application-owned plain bounded messages."""
-    return json.dumps(
-        [{"role": row.role, "content": row.content} for row in context], ensure_ascii=False, separators=(",", ":")
-    )
 
 
 def _submission(session: Session, actor: str, submission_id: str, digest: str) -> SavedTurn | None:
@@ -214,8 +205,9 @@ class SQLiteTurnStore:
             row, current = owned_turn(session, actor, turn_id)
             saved = finished_snapshot(current, outcome, now)
             archive = owned(session, actor, saved.investigation_id)
-            context = TypeAdapter(tuple[ModelMessage, ...]).validate_json(archive.context)
-            archive.context = context_json(append_context(context, saved))
+            if saved.state == "completed":
+                context = outcome.context or decode_value(ContextHistory, archive.context)
+                archive.context = append_context(context, saved).model_dump_json()
             archive.reserved_bytes, archive.active_turn_id, archive.updated_at = 0, None, utc_text(now)
             save_turn(row, saved, self.limits.snapshot_bytes)
             session.flush()
@@ -227,10 +219,8 @@ class SQLiteTurnStore:
 
         return await self.database.transaction(finishing, write=True)
 
-    async def context(self, actor: str, investigation_id: str) -> tuple[ModelMessage, ...]:
+    async def context(self, actor: str, investigation_id: str) -> ContextHistory:
         """Load only the compact plain successful-question context after checking ownership."""
         return await self.database.transaction(
-            lambda session: TypeAdapter(tuple[ModelMessage, ...]).validate_json(
-                owned(session, actor, investigation_id).context
-            )
+            lambda session: decode_value(ContextHistory, owned(session, actor, investigation_id).context)
         )

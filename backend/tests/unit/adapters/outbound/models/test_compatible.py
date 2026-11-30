@@ -1,12 +1,106 @@
 import json
 
+import httpx
 import httpx2
 import pytest
 from openai import AsyncOpenAI
 
-from docksight.adapters.outbound.models.compatible import CompatibleModel
+from docksight.adapters.outbound.models import catalog
+from docksight.adapters.outbound.models.compatible import GEMINI_OPENAI_BASE_URL, CompatibleModel
+from docksight.application.ports import models
 from docksight.application.ports.models import ModelMessage, ToolCall, ToolSpec
 from docksight.domain.errors import DockSightError, ErrorKind
+
+
+async def test_gemini_preflight_caches_separate_limits_and_counts_forced_schema() -> None:
+    metadata_requests: list[str] = []
+
+    def metadata_reply(request: httpx.Request) -> httpx.Response:
+        """Return official-model metadata for this exact model."""
+        metadata_requests.append(request.url.path)
+        return httpx.Response(200, json={"inputTokenLimit": 16384, "outputTokenLimit": 1024})
+
+    generation = AsyncOpenAI(api_key="test", base_url=GEMINI_OPENAI_BASE_URL, max_retries=0)
+    async with (
+        generation,
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(metadata_reply), base_url="https://generativelanguage.googleapis.com/v1beta/"
+        ) as metadata,
+    ):
+        model = CompatibleModel(
+            generation, "gemini-test", structured_output="tool", metadata_limits=catalog.GeminiModelLimits(metadata)
+        )
+        messages = [ModelMessage("user", "Inspect")]
+        baseline = await model.assess(messages)
+        schema = {"type": "object", "description": "Collected evidence description. " * 150}
+        final = await model.assess(messages, schema=schema)
+    assert metadata_requests == ["/v1beta/models/gemini-test"]
+    assert final.input_limit == 16384 and final.output_limit == 1024
+    assert final.limits.scope == "input"
+    assert final.input_tokens > baseline.input_tokens + 1200
+
+
+@pytest.mark.parametrize("known", [False, True])
+async def test_custom_preflight_uses_only_the_selected_models_configured_limit(known: bool) -> None:
+    async with AsyncOpenAI(api_key="test", base_url="http://proxy.test/v1/", max_retries=0) as client:
+        model = CompatibleModel(
+            client,
+            "selected" if known else "unlisted",
+            configured_limits={"selected": models.ModelLimits("total", 8192)},
+        )
+        budget = await model.assess([ModelMessage("user", "Inspect")])
+    assert budget.fits
+    assert budget.input_limit == (4096 if known else None)
+
+
+async def test_compatible_preflight_uses_same_generation_cap_after_limit_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    generations: list[dict] = []
+
+    def generate(request: httpx2.Request) -> httpx2.Response:
+        """Record the outgoing completion cap after the metadata cache expires."""
+        generations.append(json.loads(request.content))
+        return httpx2.Response(
+            200,
+            json={
+                "id": "chatcmpl_1",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "selected",
+                "choices": [
+                    {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Ready"}}
+                ],
+            },
+        )
+
+    def metadata(_: httpx.Request) -> httpx.Response:
+        """Expose a different output limit each time an expired entry is fetched."""
+        return httpx.Response(200, json={"inputTokenLimit": 16384, "outputTokenLimit": limit})
+
+    moment, limit = 0.0, 1024
+    monkeypatch.setattr(catalog, "time", type("Clock", (), {"monotonic": staticmethod(lambda: moment)}))
+    async with (
+        AsyncOpenAI(
+            api_key="test",
+            base_url=GEMINI_OPENAI_BASE_URL,
+            max_retries=0,
+            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(generate)),
+        ) as generation,
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(metadata),
+            base_url=catalog.GEMINI_METADATA_BASE_URL,
+        ) as metadata_client,
+    ):
+        model = CompatibleModel(generation, "selected", metadata_limits=catalog.GeminiModelLimits(metadata_client))
+        messages = [ModelMessage("user", "Inspect")]
+        old = await model.assess(messages)
+        moment, limit = 7200, 2048
+        updated = await model.assess(messages)
+        assert old.generate is not None and updated.generate is not None
+        await old.generate()
+        await updated.generate()
+    assert [row["max_tokens"] for row in generations] == [1024, 2048]
 
 
 async def test_gemini_retired_model_error_is_safe_and_distinct_from_unsupported_requests() -> None:

@@ -63,7 +63,9 @@ contracts. The composition root may import both to construct the application.
 - Each turn owns a bounded evidence context and read-result memo. Repeated successful reads with the same arguments and
   scope return existing evidence references. Failures are not cached. A batch of only reused reads ends exploration.
 - Final generation omits unvalidated prose drafts and includes a bounded recap of the latest lifecycle facts.
-  Earlier questions and summaries are labeled as historical context.
+  Before each model call, the selected adapter measures the encoded prompt, tools, and output options. For known
+  limits, a turn can summarize prior history, trim it, and shorten model-facing tool results. Only the facts retained
+  in the model request are eligible citations. The server owns the complete observations and action targets.
 - Schema and evidence-reference validation do not verify explanations. Causal regression tests detect selected known
   contradictions. They do not filter runtime responses.
 
@@ -106,8 +108,9 @@ per actor/host may run. Progress commits before observer notification. A termina
 Up to four observers receive coalesced committed snapshots. Disconnect detaches observation. Explicit Stop settles the
 retained worker and saves the winning terminal state. Shutdown drains workers before closing runtime and storage.
 
-The complete display archive differs from model context. Only successful question/validated-summary pairs enter plain
-model messages, bounded to ten whole pairs and 32,000 characters. Continued turns collect fresh runtime evidence.
+The complete display archive stays separate from model context. A successful terminal transaction saves the redacted
+recap and up to ten complete question and validated-summary pairs within 32,000 characters. The stores read legacy
+message arrays and write version-one context objects. Continued turns collect fresh runtime evidence.
 Saved traces omit response previews, prompts, reasoning, and provider-native replay data.
 Archive detail reads metadata and its initial turn page in one transaction. Public and internal turn reads share the
 same snapshot ownership and lifecycle validator. Unsupported items retain their row IDs without exposing their content.

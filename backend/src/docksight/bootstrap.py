@@ -4,19 +4,20 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from ipaddress import ip_address
 from pathlib import Path
-from typing import Final, Literal, Self
+from typing import Annotated, Final, Literal, Self
 from urllib.parse import urlparse
 
 import httpx
 from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
-from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from docksight.adapters.outbound.audit import JsonAudit
 from docksight.adapters.outbound.docker.hosts import load_hosts
 from docksight.adapters.outbound.docker.runtime import DockerRuntime
 from docksight.adapters.outbound.models.anthropic import AnthropicModel
+from docksight.adapters.outbound.models.catalog import GEMINI_METADATA_BASE_URL, GeminiModelLimits
 from docksight.adapters.outbound.models.compatible import GEMINI_OPENAI_BASE_URL, CompatibleModel
 from docksight.adapters.outbound.models.ollama import OllamaModel
 from docksight.adapters.outbound.models.openai import OpenAIModel
@@ -31,7 +32,7 @@ from docksight.application.investigations.service import Investigations
 from docksight.application.model_catalog import ModelSelection
 from docksight.application.model_choices import ModelChoices
 from docksight.application.ports.browser_sessions import BrowserSessionStore
-from docksight.application.ports.models import ModelPort
+from docksight.application.ports.models import ContextScope, ModelPort
 from docksight.application.ports.runtime import RuntimeMutationPort, RuntimeReadPort
 from docksight.application.ports.state import ActionStore
 from docksight.application.ports.status import ModelStatusPort
@@ -46,6 +47,26 @@ ACTOR_PATTERN: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 MIN_TOKEN_LENGTH: Final = 24
 
 
+class ConfiguredModelLimit(BaseModel):
+    """Declare server-managed limits for an exact model at a custom endpoint."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    scope: ContextScope = "input"
+    window_tokens: int = Field(strict=True, ge=2, le=100_000_000)
+    output_tokens: int | None = Field(default=None, strict=True, ge=1, le=100_000_000)
+
+    @model_validator(mode="after")
+    def shared_window(self) -> Self:
+        """Derive output reservation from the shared window for total limits."""
+        if self.scope == "total" and self.output_tokens is not None:
+            raise ValueError("Shared context windows derive the output cap from model settings")
+        return self
+
+
+type ConfiguredModelId = Annotated[str, Field(min_length=1, max_length=256)]
+type EndpointLimits = Annotated[dict[ConfiguredModelId, ConfiguredModelLimit], Field(max_length=128)]
+
+
 class Settings(BaseSettings):
     """Validate environment-based credentials, provider selection, and resource budgets."""
 
@@ -58,6 +79,7 @@ class Settings(BaseSettings):
     provider: Literal["ollama", "openai", "anthropic", "compatible", "gemini"] = "ollama"
     model: str = Field(default="qwen3.5:9b", min_length=1, max_length=256)
     model_base_url: str | None = None
+    model_context_limits: dict[str, EndpointLimits] = Field(default_factory=dict, max_length=8)
     model_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = Field(
         default=None, validation_alias=AliasChoices("DOCKSIGHT_OPENAI_API_KEY", "OPENAI_API_KEY")
@@ -181,6 +203,36 @@ class Settings(BaseSettings):
 
         return value
 
+    @field_validator("model_context_limits")
+    @classmethod
+    def validate_limit_endpoints(cls, values: dict[str, EndpointLimits]) -> dict[str, EndpointLimits]:
+        """Match only canonical effective endpoints and reject duplicate declarations."""
+        normalized: dict[str, EndpointLimits] = {}
+        for endpoint, models in values.items():
+            cls.validate_model_url(endpoint)
+            key = str(httpx.URL(endpoint)).rstrip("/")
+            if key in normalized:
+                raise ValueError("Duplicate model context endpoint")
+            normalized[key] = models
+        return normalized
+
+
+def _gemini_metadata(
+    provider: str, endpoint: str, key: str, closers: list[Callable[[], Awaitable[None]]]
+) -> GeminiModelLimits | None:
+    """Send only the official Gemini configuration's key to Google metadata."""
+    if provider != "gemini" or endpoint != GEMINI_OPENAI_BASE_URL:
+        return None
+    client = httpx.AsyncClient(
+        base_url=GEMINI_METADATA_BASE_URL,
+        headers={"x-goog-api-key": key},
+        timeout=2,
+        follow_redirects=False,
+        limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
+    )
+    closers.append(client.aclose)
+    return GeminiModelLimits(client)
+
 
 def _check_credentials(credentials: Mapping[str, str]) -> None:
     """Reject missing, short, shared, or log-unsafe API credentials without echoing token values."""
@@ -285,12 +337,17 @@ def _openai_model(
     probe = _build_probe(settings, str(client.base_url), {**client.auth_headers, **client.default_headers}, closers)
     if settings.provider == "openai":
         return OpenAIModel(client, settings.model, settings.model_max_tokens), probe
+    from docksight.bootstrap_models import configured_limits
+
+    endpoint = str(client.base_url)
     return CompatibleModel(
         client,
         settings.model,
         settings.model_max_tokens,
         settings.model_structured_output,
         require_tool_signatures=settings.provider == "gemini",
+        configured_limits=configured_limits(settings, endpoint),
+        metadata_limits=_gemini_metadata(settings.provider, endpoint, key, closers),
     ), probe
 
 

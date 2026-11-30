@@ -1,6 +1,7 @@
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from functools import partial
 from typing import Any, Final, Literal, cast
 
 from openai import APIStatusError, APITimeoutError, AsyncOpenAI, OpenAIError
@@ -12,8 +13,18 @@ from openai.types.chat import (
 )
 from openai.types.shared_params import ResponseFormatJSONSchema, ResponseFormatText
 
+from docksight.adapters.outbound.models.catalog import GeminiModelLimits
 from docksight.adapters.outbound.models.common import parse_object, provider_error, strict_schema
-from docksight.application.ports.models import ModelContext, ModelMessage, ModelReply, ToolCall, ToolSpec
+from docksight.application.diagnostics.context_budget import assess_input, output_limit
+from docksight.application.ports.models import (
+    InputAssessment,
+    ModelContext,
+    ModelLimits,
+    ModelMessage,
+    ModelReply,
+    ToolCall,
+    ToolSpec,
+)
 from docksight.domain.diagnostics import JsonObject
 from docksight.domain.errors import DockSightError, ErrorKind
 
@@ -89,6 +100,8 @@ class CompatibleModel:
         structured_output: Literal["native", "tool"] = "native",
         *,
         require_tool_signatures: bool = False,
+        configured_limits: Mapping[str, ModelLimits] | None = None,
+        metadata_limits: GeminiModelLimits | None = None,
     ) -> None:
         """Bind the compatible endpoint and its structured-output capability."""
         self.client = client
@@ -96,6 +109,8 @@ class CompatibleModel:
         self.max_tokens = max_tokens
         self.structured_output = structured_output
         self.require_tool_signatures = require_tool_signatures
+        self._configured_limits = dict(configured_limits or {})
+        self._metadata_limits = metadata_limits
 
     def _output_options(
         self, tools: Sequence[ToolSpec], schema: JsonObject | None
@@ -138,6 +153,43 @@ class CompatibleModel:
             }
         return functions, choice, response_format
 
+    async def _limits(self) -> ModelLimits:
+        """Resolve limits against this adapter's endpoint and currently selected model."""
+        if self._metadata_limits is not None:
+            return await self._metadata_limits.get(self.model)
+        return self._configured_limits.get(self.model, ModelLimits("input"))
+
+    def _parameters(
+        self,
+        messages: Sequence[ModelMessage],
+        tools: Sequence[ToolSpec],
+        schema: JsonObject | None,
+        limits: ModelLimits,
+    ) -> dict[str, Any]:
+        """Build the parameters used for generation and for preflight measurement."""
+        functions, choice, response_format = self._output_options(tools, schema)
+        return {
+            "model": self.model,
+            "messages": _messages(messages, self.require_tool_signatures),
+            "tools": functions,
+            "tool_choice": choice,
+            "response_format": response_format,
+            "max_tokens": output_limit(limits, self.max_tokens),
+            "temperature": 0,
+        }
+
+    async def assess(
+        self,
+        messages: Sequence[ModelMessage],
+        tools: Sequence[ToolSpec] = (),
+        schema: JsonObject | None = None,
+    ) -> InputAssessment:
+        """Include native tool replay and the actual tool or schema output definition."""
+        limits = await self._limits()
+        parameters = self._parameters(messages, tools, schema, limits)
+        assessment = assess_input(parameters, limits, self.max_tokens)
+        return replace(assessment, generate=partial(self._complete, parameters, schema is not None, limits))
+
     async def complete(
         self,
         messages: Sequence[ModelMessage],
@@ -145,22 +197,25 @@ class CompatibleModel:
         schema: JsonObject | None = None,
     ) -> ModelReply:
         """Request a bounded Chat Completions reply and sanitize provider failures."""
-        functions, choice, response_format = self._output_options(tools, schema)
+        limits = await self._limits()
+        parameters = self._parameters(messages, tools, schema, limits)
+        return await self._complete(parameters, schema is not None, limits)
+
+    async def _complete(self, parameters: dict[str, Any], has_schema: bool, limits: ModelLimits) -> ModelReply:
+        """Send the exact preflight payload without resolving model limits again."""
         try:
             response = await self.client.chat.completions.create(
-                model=self.model,
-                messages=cast(list[ChatCompletionMessageParam], _messages(messages, self.require_tool_signatures)),
-                tools=cast(list[ChatCompletionToolUnionParam], functions),
-                tool_choice=cast(ChatCompletionToolChoiceOptionParam, choice),
-                response_format=cast(ResponseFormatJSONSchema | ResponseFormatText, response_format),
-                max_tokens=self.max_tokens,
-                temperature=0,
+                model=parameters["model"],
+                messages=cast(list[ChatCompletionMessageParam], parameters["messages"]),
+                tools=cast(list[ChatCompletionToolUnionParam], parameters["tools"]),
+                tool_choice=cast(ChatCompletionToolChoiceOptionParam, parameters["tool_choice"]),
+                response_format=cast(ResponseFormatJSONSchema | ResponseFormatText, parameters["response_format"]),
+                max_tokens=parameters["max_tokens"],
+                temperature=parameters["temperature"],
                 stream=False,
             )
-            reply = _reply(response, schema is not None and self.structured_output == "tool")
-            if str(self.client.base_url) == GEMINI_OPENAI_BASE_URL:
-                return replace(reply, context=ModelContext(scope="input", used_tokens=reply.input_tokens))
-            return reply
+            reply = _reply(response, has_schema and self.structured_output == "tool")
+            return self._with_context(reply, limits)
         except APIStatusError as exc:
             raise provider_error(exc.status_code) from exc
         except APITimeoutError as exc:
@@ -173,3 +228,14 @@ class CompatibleModel:
             raise DockSightError(
                 "invalid_model_response", "Model provider returned an invalid response", ErrorKind.DEPENDENCY
             ) from exc
+
+    def _with_context(self, reply: ModelReply, limits: ModelLimits) -> ModelReply:
+        """Report occupancy for Google or when the server has declared the endpoint's scope."""
+        if limits.scope == "total":
+            context = ModelContext.shared_window(
+                reply.input_tokens, reply.output_tokens, window_tokens=limits.window_tokens
+            )
+            return replace(reply, context=context)
+        if limits.window_tokens is not None or str(self.client.base_url) == GEMINI_OPENAI_BASE_URL:
+            return replace(reply, context=ModelContext("input", reply.input_tokens, limits.window_tokens))
+        return reply

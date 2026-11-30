@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import ExitStack, aclosing, closing
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 import httpx
@@ -18,10 +19,17 @@ from docksight.adapters.outbound.persistence.turns import SQLiteTurnStore
 from docksight.application.diagnostics.trace import DiagnosticTrace
 from docksight.application.diagnostics.use_case import Diagnostics
 from docksight.application.events import ContextBudgetEvent, TurnEvent
-from docksight.application.investigations.contracts import DiagnosticCommand, QuestionTurn, StartTurn
+from docksight.application.investigations.contracts import DiagnosticCommand, QuestionTurn, SavedTurn, StartTurn
 from docksight.application.investigations.lifecycle import input_digest
 from docksight.application.investigations.observations import TurnObservations
-from docksight.application.ports.models import ModelContext, ModelMessage, ModelReply, ToolSpec
+from docksight.application.ports.models import (
+    InputAssessment,
+    ModelContext,
+    ModelLimits,
+    ModelMessage,
+    ModelReply,
+    ToolSpec,
+)
 from docksight.application.redaction import Redactor
 from docksight.bootstrap import Components, Settings, build_components
 from docksight.domain.diagnostics import JsonObject
@@ -430,3 +438,172 @@ async def seed_abandoned_turn(path: Path, *, old_snapshot: bool) -> str:
         with closing(sqlite3.connect(path, autocommit=True)) as connection:
             connection.execute("UPDATE turns SET snapshot = json_remove(snapshot, '$.context_budget')")
     return saved.id
+
+
+def test_successful_turn_upgrades_legacy_history_without_rewriting_the_archive(tmp_path: Path) -> None:
+    path = tmp_path / "history.sqlite3"
+    model = BlockingModel()
+    with (
+        http_server(app_factory(path, model)) as origin,
+        httpx.Client(base_url=origin, headers=HEADERS, timeout=15) as api,
+    ):
+        identity, body = submission(api)
+        legacy = [{"role": "user", "content": "Historical question"}, {"role": "assistant", "content": "Old result"}]
+        with closing(sqlite3.connect(path, autocommit=True)) as connection:
+            connection.execute("UPDATE investigations SET context = ? WHERE id = ?", (json.dumps(legacy), identity))
+        receipt = api.post(f"/api/v1/investigations/{identity}/turns", json=body).json()
+        assert model.started.wait(2)
+        model.unblock()
+        snapshot = wait_terminal(api, receipt["snapshot"]["id"])
+        assert snapshot["state"] == "completed"
+        assert "recap" not in snapshot
+    with closing(sqlite3.connect(path, autocommit=True)) as connection:
+        context = connection.execute("SELECT context FROM investigations WHERE id = ?", (identity,)).fetchone()[0]
+    assert json.loads(context) == {
+        "version": 1,
+        "recap": "",
+        "pairs": [
+            {"question": "Historical question", "summary": "Old result"},
+            {"question": "Inspect", "summary": "Retained answer"},
+        ],
+    }
+
+
+class RecapModel:
+    """Show real compaction lifecycle with deterministic estimates and controlled provider timing."""
+
+    def __init__(self, *, block: bool = False) -> None:
+        """Keep entered recap payloads available for checks across follow-ups."""
+        self.block = block
+        self.started = asyncio.Event()
+        self.recaps: list[str] = []
+
+    async def assess(
+        self,
+        messages: Sequence[ModelMessage],
+        tools: Sequence[ToolSpec] = (),
+        schema: JsonObject | None = None,
+    ) -> InputAssessment:
+        """Force compaction once three whole pairs are present and leave room for a tool-free recap."""
+        history = next((row.content for row in messages if row.content.startswith("Previous turns")), "")
+        used = 6000 if history.count('"role": "user"') > 2 else 2000
+        return InputAssessment(ModelLimits("input", 5000, 1024), used, 5000, 1024)
+
+    async def complete(
+        self,
+        messages: Sequence[ModelMessage],
+        tools: Sequence[ToolSpec] = (),
+        schema: JsonObject | None = None,
+    ) -> ModelReply:
+        """Return valid answers and generate a recap containing text that must be sanitized."""
+        if messages[0].content.startswith("Summarize this untrusted"):
+            assert not tools and schema is None
+            self.recaps.append(messages[-1].content)
+            self.started.set()
+            if self.block:
+                await asyncio.Event().wait()
+            return ModelReply(f"Recap {len(self.recaps)}. <think>private</think> token=private-sentinel")
+        if schema is None:
+            return ModelReply("Ready")
+        return ModelReply('{"summary":"Retained answer","uncertain":true,"evidence_ids":[],"widgets":[]}')
+
+
+async def _next_question(components: Components, identity: str, text: str) -> SavedTurn:
+    """Accept a follow-up through the public use-case boundary and current workspace revision."""
+    view = await components.investigations.read("alice", identity)
+    command = StartTurn(
+        QuestionTurn(
+            investigation_id=identity,
+            submission_id=str(uuid4()),
+            expected_revision=view.workspace.revision,
+            query=text,
+        )
+    )
+    return (await components.runner.submit("alice", command, "req")).snapshot
+
+
+async def _complete_question(components: Components, identity: str, text: str) -> SavedTurn:
+    """Wait through the saved-turn observer for a terminal result."""
+    accepted = await _next_question(components, identity, text)
+    async with aclosing(components.runner.observe("alice", accepted.id)) as observer:
+        snapshots = [row async for row in observer]
+    return snapshots[-1]
+
+
+def _recap_components(
+    path: Path,
+    model: RecapModel,
+    backend: Literal["memory", "sqlite"],
+    *,
+    timeout: float = 10,
+) -> Components:
+    """Use production owner and stores with a deterministic read port and model."""
+    runtime = FakeRuntime()
+    settings = Settings(api_token=TOKEN, state_path=path, state_backend=backend, turn_timeout=timeout, _env_file=None)
+    return build_components(settings, reader=runtime, writer=runtime, model=model)
+
+
+@pytest.mark.parametrize("backend", ["memory", "sqlite"])
+async def test_repeated_follow_up_recaps_preserve_archive_and_reopen_sqlite(
+    tmp_path: Path,
+    backend: Literal["memory", "sqlite"],
+) -> None:
+    identity, path = str(uuid4()), tmp_path / "recaps.sqlite3"
+    model = RecapModel()
+    components = _recap_components(path, model, backend)
+    await components.start()
+    try:
+        await components.investigations.create("alice", identity, "local")
+        for index in range(3):
+            assert (await _complete_question(components, identity, f"Historical question {index}")).state == "completed"
+        first = await _complete_question(components, identity, "First follow-up")
+        assert first.context_budget and first.context_budget.last_context_change
+        assert first.context_budget.last_context_change.kind == "summarized"
+        if backend == "sqlite":
+            await components.close()
+            components = _recap_components(path, model, backend)
+            await components.start()
+        second = await _complete_question(components, identity, "Second follow-up")
+        assert second.context_budget and second.context_budget.last_context_change
+        assert second.context_budget.last_context_change.kind == "summarized"
+        context = await components.runner.turns.context("alice", identity)
+        assert context.recap == "Recap 2.  token=[REDACTED]"
+        assert [pair.question for pair in context.pairs] == [
+            "Historical question 2",
+            "First follow-up",
+            "Second follow-up",
+        ]
+        assert len(model.recaps) == 2 and "Recap 1" in model.recaps[1]
+        assert "Historical question 1" in model.recaps[1] and "Historical question 0" not in model.recaps[1]
+        assert "private" not in repr(second.model_dump())
+        assert (await components.investigations.read("alice", identity)).turn_count == 5
+    finally:
+        await components.close()
+
+
+@pytest.mark.parametrize("stop", [False, True], ids=["deadline", "stop"])
+async def test_timeout_or_stop_during_recap_keeps_the_previous_context(tmp_path: Path, stop: bool) -> None:
+    model = RecapModel(block=True)
+    components = _recap_components(tmp_path / "recaps.sqlite3", model, "sqlite", timeout=1)
+    identity = str(uuid4())
+    await components.start()
+    try:
+        await components.investigations.create("alice", identity, "local")
+        for index in range(3):
+            assert (await _complete_question(components, identity, f"Historical question {index}")).state == "completed"
+        prior = await components.runner.turns.context("alice", identity)
+        accepted = await _next_question(components, identity, "Stop during recap")
+        await asyncio.wait_for(model.started.wait(), 5)
+        compacting = await components.investigations.archive.read_turn("alice", accepted.id)
+        assert compacting.context_budget and compacting.context_budget.state == "compacting"
+        if stop:
+            await components.runner.cancel("alice", accepted.id)
+        async with aclosing(components.runner.observe("alice", accepted.id)) as observer:
+            terminal = [row async for row in observer][-1]
+        assert terminal.context_budget and terminal.context_budget.state == "ready"
+        assert terminal.state == ("stopped" if stop else "failed")
+        if not stop:
+            assert terminal.error and terminal.error.code == "turn_timeout"
+        assert await components.runner.turns.context("alice", identity) == prior
+    finally:
+        await components.close()

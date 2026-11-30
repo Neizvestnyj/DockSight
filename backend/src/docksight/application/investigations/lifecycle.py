@@ -4,8 +4,11 @@ from datetime import datetime
 from uuid import uuid4
 
 from docksight.application.investigations.contracts import (
+    MAX_CONTEXT_TEXT,
     ClarificationTurn,
     ContextBudget,
+    ContextHistory,
+    ContextPair,
     InvestigationWorkspace,
     SavedTurn,
     StartTurn,
@@ -13,7 +16,6 @@ from docksight.application.investigations.contracts import (
     TurnUpdate,
 )
 from docksight.application.investigations.errors import HistoryError, WorkspaceConflict
-from docksight.application.ports.models import ModelMessage
 from docksight.domain.errors import ErrorKind
 
 
@@ -137,11 +139,13 @@ def _running(current: SavedTurn, revision: int) -> None:
         raise conflict()
 
 
-def append_context(context: tuple[ModelMessage, ...], saved: SavedTurn) -> tuple[ModelMessage, ...]:
+def append_context(context: ContextHistory, saved: SavedTurn) -> ContextHistory:
     """Keep at most ten whole successful question/summary pairs and 32,000 text characters."""
+    context = ContextHistory.model_validate(context.model_dump())
     if saved.state != "completed" or saved.answer is None:
         return context
-    result = (*context, ModelMessage("user", saved.query), ModelMessage("assistant", saved.answer.summary))
-    while len(result) > 20 or sum(len(message.content) for message in result) > 32000:
-        result = result[2:]
-    return result
+    pair = ContextPair(question=saved.query, summary=saved.answer.summary)
+    pairs = (*context.pairs, pair)[-10:]
+    while len(context.recap) + sum(len(row.question) + len(row.summary) for row in pairs) > MAX_CONTEXT_TEXT:
+        pairs = pairs[1:]
+    return ContextHistory(recap=context.recap, pairs=pairs)

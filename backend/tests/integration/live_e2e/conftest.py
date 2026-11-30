@@ -43,6 +43,7 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         "test_live_browser",
         "test_live_follow_up",
         "test_live_shutdown_group_follow_up",
+        "test_live_tight_context_keeps_follow_up",
     }:
         return
     names = metafunc.config.getoption("e2e_model") or ["disabled"]
@@ -50,16 +51,20 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     cases = _cases_for(function, selected)
     metafunc.parametrize("model_name", names)
     metafunc.parametrize("case", cases, ids=lambda row: row.name)
-    metafunc.parametrize("language", metafunc.config.getoption("e2e_language") or ["en", "ru"])
+    if "language" in metafunc.fixturenames:
+        metafunc.parametrize("language", metafunc.config.getoption("e2e_language") or ["en", "ru"])
 
 
 def _cases_for(function: str, selected: list[str] | None) -> list[Case]:
     """Select follow-up fixtures separately from single-turn and browser scenarios."""
-    if function == "test_live_follow_up":
-        return [row for row in FOLLOW_UP_CASES if not selected or row.name in selected]
-    if function == "test_live_shutdown_group_follow_up":
-        return [FOLLOW_UP_SHUTDOWN_CASE] if not selected or FOLLOW_UP_SHUTDOWN_CASE.name in selected else []
-    return _selected_cases(selected, function == "test_live_browser")
+    cases = {
+        "test_live_follow_up": FOLLOW_UP_CASES,
+        "test_live_shutdown_group_follow_up": (FOLLOW_UP_SHUTDOWN_CASE,),
+        "test_live_tight_context_keeps_follow_up": (FOLLOW_UP_CASES[0],),
+    }.get(function)
+    if cases is None:
+        return _selected_cases(selected, function == "test_live_browser")
+    return [row for row in cases if not selected or row.name in selected]
 
 
 def _selected_cases(names: list[str] | None, browser: bool) -> list[Case]:

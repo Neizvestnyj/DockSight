@@ -10,6 +10,8 @@ Dates record merges into `master` unless a release date is set separately. Versi
 
 - Show the accepted model's context usage and announce context compaction in the composer using opt-in saved-turn
   API responses and live snapshot streams.
+- Fit Ollama, Google Gemini, and configured compatible requests to their context limits. Retain a recap for
+  follow-ups, shorten oversized tool results for the model, and preserve the full investigation archive.
 
 ## [1.0.0] - 2026-11-25
 

@@ -16,6 +16,7 @@ Names below omit the `DOCKSIGHT_` prefix. Array values use JSON, for example `DO
 | `MODEL_BASE_URL` / `MODEL_API_KEY`   | Provider default / unset   | Model endpoint and credentials                                            |
 | `MODEL_STRUCTURED_OUTPUT`            | `native`                   | Compatible and Gemini providers also support `tool`                       |
 | `OLLAMA_CONTEXT_LENGTH`              | `16384` tokens             | Native Ollama context for prompts, tools, and replies                     |
+| `MODEL_CONTEXT_LIMITS`               | `{}`                       | Explicit context limits by compatible endpoint and model                  |
 | `HOSTS_FILE`                         | Unset                      | [Docker host configuration](../examples/hosts.yaml)                       |
 | `ENV_ALLOWLIST` / `CORS_ORIGINS`     | `[]` / `[]`                | Environment fields and allowed browser origins                            |
 | `MAX_MODEL_CALLS` / `MAX_TOOL_CALLS` | `6` / `12`                 | Per-turn budgets, including finalization and repair                       |
@@ -145,8 +146,20 @@ environment:
 
 Keep `DOCKSIGHT_API_TOKEN` as the separate credential used by the browser to authenticate to DockSight.
 
-Native Ollama requests set an explicit context window. A small server default can truncate the query and tool results.
-Increase `DOCKSIGHT_OLLAMA_CONTEXT_LENGTH` for larger inventories or logs. Larger contexts need more memory.
+Ollama preflight uses `DOCKSIGHT_OLLAMA_CONTEXT_LENGTH` and reserves up to half that window for output.
+`DOCKSIGHT_MODEL_MAX_TOKENS` caps output. Larger windows need more memory.
+
+The official Google endpoint supplies separate Gemini input and output ceilings through model metadata. DockSight
+caches them for the selected model. [Gemini model metadata](https://aistudio.google.com/api-reference/models)
+
+Set `DOCKSIGHT_MODEL_CONTEXT_LIMITS` to a JSON object keyed by custom compatible base URL and exact model ID.
+Set `scope` to `input` for a separate input limit. In that scope, `output_tokens` can set an independent ceiling.
+Set `scope` to `total` for a shared window, which uses the same reservation rule as Ollama. Omitting a limit keeps
+the usual history and tool bounds and leaves the context window unknown.
+
+```dotenv
+DOCKSIGHT_MODEL_CONTEXT_LIMITS={"http://127.0.0.1:8080/v1/":{"local-model":{"scope":"input","window_tokens":16384,"output_tokens":2048}}}
+```
 
 The UI system-status panel checks Docker availability and provider/model metadata. It does not verify generation,
 tool calling, or structured output. Those require a diagnostic request. Public health endpoints check process liveness

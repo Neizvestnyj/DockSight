@@ -1,14 +1,103 @@
+import asyncio
 import json
+import re
+import time
+from collections import OrderedDict
 from typing import Final
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 
+from docksight.application.ports.models import ModelLimits
 from docksight.domain.errors import DockSightError, ErrorKind
 
 MAX_BYTES: Final = 262144
 MAX_MODELS: Final = 1900
 MAX_PAGES: Final = 20
+GEMINI_METADATA_BASE_URL: Final = "https://generativelanguage.googleapis.com/v1beta/"
+_MAX_MODEL_METADATA: Final = 32768
+_MAX_CACHED_LIMITS: Final = 128
+_MODEL_SEGMENT: Final = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,255}")
+_METADATA_TIMEOUT: Final = 2.0
+
+
+class _GeminiLimits(BaseModel):
+    """Read only the separate Gemini input and output ceilings."""
+
+    input_tokens: int = Field(alias="inputTokenLimit", strict=True, gt=0, le=100_000_000)
+    output_tokens: int = Field(alias="outputTokenLimit", strict=True, gt=0, le=100_000_000)
+
+
+class GeminiModelLimits:
+    """Cache bounded official metadata privately for one configured connection."""
+
+    def __init__(self, client: httpx.AsyncClient) -> None:
+        """Bind the native Google endpoint and cache known and briefly unavailable limits."""
+        if client.base_url != httpx.URL(GEMINI_METADATA_BASE_URL):
+            raise ValueError("Gemini model metadata requires the official Google endpoint")
+        self._client = client
+        self._cache: OrderedDict[str, tuple[float, ModelLimits]] = OrderedDict()
+        self._pending: dict[str, asyncio.Future[ModelLimits | None]] = {}
+
+    async def get(self, model: str) -> ModelLimits:
+        """Reuse metadata for the same accepted model, including concurrent follow-ups."""
+        name = model.removeprefix("models/")
+        if not _MODEL_SEGMENT.fullmatch(name):
+            return ModelLimits("input")
+        while True:
+            known = self._cache.get(name)
+            if known is not None and known[0] > time.monotonic():
+                self._cache.move_to_end(name)
+                return known[1]
+            pending = self._pending.get(name)
+            if pending is None:
+                return await self._load(name)
+            shared = await asyncio.shield(pending)
+            if shared is not None:
+                return shared
+
+    async def _load(self, name: str) -> ModelLimits:
+        """Share one lookup per model and allow waiting owners to retry after cancellation."""
+        pending = asyncio.get_running_loop().create_future()
+        self._pending[name] = pending
+        limits: ModelLimits | None = None
+        try:
+            limits = await self._fetch(name)
+            ttl = 3600 if limits.window_tokens is not None else 60
+            self._cache[name] = (time.monotonic() + ttl, limits)
+            self._cache.move_to_end(name)
+            if len(self._cache) > _MAX_CACHED_LIMITS:
+                self._cache.popitem(last=False)
+            return limits
+        finally:
+            self._pending.pop(name)
+            pending.set_result(limits)
+
+    async def _fetch(self, name: str) -> ModelLimits:
+        """Bound the response and keep unavailable metadata from blocking normal generation."""
+        try:
+            async with asyncio.timeout(_METADATA_TIMEOUT):
+                payload = await self._read(name)
+            if payload is not None:
+                limits = _GeminiLimits.model_validate_json(payload)
+                return ModelLimits("input", limits.input_tokens, limits.output_tokens)
+        except (httpx.HTTPError, TimeoutError, ValidationError):
+            return ModelLimits("input")
+        return ModelLimits("input")
+
+    async def _read(self, name: str) -> bytes | None:
+        """Fetch one native model without redirects or oversized decoded responses."""
+        async with self._client.stream(
+            "GET", f"models/{name}", timeout=_METADATA_TIMEOUT, follow_redirects=False
+        ) as response:
+            if response.status_code != 200:
+                return None
+            content = bytearray()
+            async for chunk in response.aiter_bytes():
+                if len(content) + len(chunk) > _MAX_MODEL_METADATA:
+                    return None
+                content.extend(chunk)
+            return bytes(content)
 
 
 class _Row(BaseModel):

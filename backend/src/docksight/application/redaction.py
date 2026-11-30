@@ -20,6 +20,12 @@ _URL_AUTH: Final = re.compile(r"(\w+://)[^\s/@:]+:[^\s/@]+@")
 _TOKEN: Final = re.compile(
     r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b"
 )
+_REASONING_BLOCK: Final = re.compile(r"<(think|thinking|analysis|reasoning)\b[^>]*>.*?(?:</\1\s*>|\Z)", re.I | re.S)
+
+
+def without_reasoning(value: str) -> str:
+    """Remove tagged model reasoning, including unterminated blocks."""
+    return _REASONING_BLOCK.sub("", value)
 
 
 def secret_name(name: str) -> bool:

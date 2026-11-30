@@ -3,7 +3,7 @@ from uuid import uuid4
 
 from docksight.application.diagnostics.use_case import Diagnostics
 from docksight.application.events import TurnEvent
-from docksight.application.investigations.contracts import DiagnosticCommand
+from docksight.application.investigations.contracts import ContextHistory, DiagnosticCommand
 from docksight.application.model_catalog import ModelSelection
 from docksight.application.ports.models import ModelMessage
 from docksight.application.views.schemas import ContainerTarget, GroupTarget
@@ -31,6 +31,6 @@ def diagnostic_stream(
             query=service.redactor.text(query),
             target=group or (ContainerTarget(id=container_id, name=container_id) if container_id else None),
             identity=ModelSelection(provider=identity[0], model=identity[1]) if identity else None,
-            context=context,
+            context=ContextHistory.model_validate([{"role": row.role, "content": row.content} for row in context]),
         )
     )

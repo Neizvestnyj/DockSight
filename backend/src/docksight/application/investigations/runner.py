@@ -198,7 +198,10 @@ class TurnRunner:
                 saved = await self._consume(saved, lease, stream, observations)
             finally:
                 await stream.aclose()
-            await self._terminal(saved, observations.outcome(saved.revision))
+            outcome = observations.outcome(saved.revision)
+            if outcome.state == "completed":
+                outcome = outcome.model_copy(update={"context": command.retained_context})
+            await self._terminal(saved, outcome)
         except asyncio.CancelledError:
             state = "stopped" if saved.id in self._stops else "interrupted"
             await self._settle(saved, state)

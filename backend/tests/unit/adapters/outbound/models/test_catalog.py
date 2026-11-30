@@ -1,8 +1,52 @@
+import asyncio
+
 import httpx
 import pytest
 
-from docksight.adapters.outbound.models.catalog import ModelCatalog
+from docksight.adapters.outbound.models import catalog
+from docksight.adapters.outbound.models.catalog import GEMINI_METADATA_BASE_URL, GeminiModelLimits, ModelCatalog
 from docksight.domain.errors import DockSightError
+
+
+async def test_gemini_limits_share_only_same_model_lookup() -> None:
+    started, release = asyncio.Event(), asyncio.Event()
+    paths: list[str] = []
+
+    async def reply(request: httpx.Request) -> httpx.Response:
+        """Hold one model's HTTP lookup while another can complete."""
+        paths.append(request.url.path)
+        if request.url.path.endswith("slow"):
+            started.set()
+            await release.wait()
+        return httpx.Response(200, json={"inputTokenLimit": 16384, "outputTokenLimit": 4096})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply), base_url=GEMINI_METADATA_BASE_URL) as client:
+        limits = GeminiModelLimits(client)
+        async with asyncio.TaskGroup() as tasks:
+            first = tasks.create_task(limits.get("slow"))
+            await started.wait()
+            same = tasks.create_task(limits.get("models/slow"))
+            other = await asyncio.wait_for(limits.get("other"), 0.5)
+            assert await limits.get("other") == other
+            release.set()
+        assert first.result() == same.result() == other
+    assert paths == ["/v1beta/models/slow", "/v1beta/models/other"]
+
+
+async def test_gemini_limits_bound_the_whole_response_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    class SlowBody(httpx.AsyncByteStream):
+        """Start the response and hold its body without raising an httpx inactivity error."""
+
+        async def __aiter__(self):
+            """Keep sending an incomplete metadata object until the owned deadline expires."""
+            yield b'{"inputTokenLimit":'
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(catalog, "_METADATA_TIMEOUT", 0.05)
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=SlowBody()))
+    async with httpx.AsyncClient(transport=transport, base_url=GEMINI_METADATA_BASE_URL) as client:
+        limits = await asyncio.wait_for(GeminiModelLimits(client).get("slow"), 0.5)
+    assert limits.window_tokens is None and limits.output_tokens is None
 
 
 @pytest.mark.parametrize("provider", ["openai", "compatible", "gemini", "anthropic"])

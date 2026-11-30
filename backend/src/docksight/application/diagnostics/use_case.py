@@ -1,6 +1,6 @@
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Sequence
 from copy import copy
 from datetime import UTC, datetime
 from functools import partial
@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from docksight.application.diagnostics.context import EvidenceContext
 from docksight.application.diagnostics.lease import DiagnosticLease
+from docksight.application.diagnostics.model_evidence import project_evidence
 from docksight.application.diagnostics.prompts import (
     SYSTEM_PROMPT,
     final_prompt,
@@ -18,10 +19,11 @@ from docksight.application.diagnostics.prompts import (
     repair_feedback,
 )
 from docksight.application.diagnostics.scope import resolve_target
-from docksight.application.diagnostics.tools import DiagnosticTools, tool_specs
+from docksight.application.diagnostics.tools import DiagnosticTools, LogReadError, tool_specs
 from docksight.application.diagnostics.trace import DiagnosticTrace, schema_issues
-from docksight.application.events import ContextBudgetEvent, TurnEvent
-from docksight.application.investigations.contracts import MAX_CONTEXT_TOKENS, ContextBudget, DiagnosticCommand
+from docksight.application.diagnostics.working_context import ModelInput, WorkingContext, before_deadline
+from docksight.application.events import TurnEvent
+from docksight.application.investigations.contracts import ContextHistory, DiagnosticCommand
 from docksight.application.ports.models import ModelMessage, ModelPort, ModelReply, ToolCall
 from docksight.application.ports.runtime import RuntimeReadPort
 from docksight.application.ports.state import ActionOrigin
@@ -33,12 +35,56 @@ from docksight.domain.diagnostics import JsonObject
 from docksight.domain.errors import DockSightError, ErrorKind
 
 
-async def _before_deadline[T](deadline: float, operation: Callable[[], Awaitable[T]]) -> T:
-    """Keep the deadline across yields without keeping a task-bound timeout scope."""
-    if asyncio.get_running_loop().time() >= deadline:
-        raise TimeoutError
-    async with asyncio.timeout_at(deadline):
-        return await operation()
+def _with_history(messages: Sequence[ModelMessage], history: ContextHistory) -> tuple[ModelMessage, ...]:
+    """Insert private untrusted history before the required current question."""
+    return (*messages[:1], *history_context(history), *messages[1:])
+
+
+def _exploration_input(
+    messages: Sequence[ModelMessage], context: EvidenceContext, history: ContextHistory, level: int
+) -> ModelInput:
+    """Keep tool calls paired while reducing only the content of the corresponding results."""
+    projected, _ = project_evidence(messages, context, level)
+    return ModelInput(_with_history(projected, history), tool_specs())
+
+
+type Repair = tuple[ValidationError | DockSightError, str]
+
+
+def _answer_input(
+    query: str,
+    messages: Sequence[ModelMessage],
+    context: EvidenceContext,
+    repair: Repair | None,
+    history: ContextHistory,
+    level: int,
+) -> ModelInput:
+    """Keep the current operator question and align schema, feedback, and references with retained facts."""
+    projected, citations = project_evidence(messages, context, level)
+    instruction = final_prompt(query, context, citations)
+    suffix = (ModelMessage("user", instruction),)
+    if repair is not None:
+        error, content = repair
+        suffix += (
+            ModelMessage("assistant", content),
+            ModelMessage("user", repair_feedback(error, context, instruction, citations)),
+        )
+    return ModelInput(
+        (*_with_history(projected, history), *suffix), schema=proposal_schema(context, citations), citations=citations
+    )
+
+
+def _validate_citations(proposal: DiagnosisProposal, citations: frozenset[str] | None) -> None:
+    """Reject model references to omitted observations before preparing any actions."""
+    if citations is None:
+        return
+    references = set(proposal.evidence_ids)
+    if proposal.cause:
+        references.update(proposal.cause.evidence_ids)
+    for widget in proposal.widgets:
+        references.update(widget.evidence_ids)
+    if not references <= citations:
+        raise DockSightError("invalid_evidence", "Diagnosis references unavailable evidence", ErrorKind.DEPENDENCY)
 
 
 def _redact_narrative(proposal: DiagnosisProposal, redactor: Redactor) -> None:
@@ -157,9 +203,9 @@ class Diagnostics:
         }
         messages = [
             ModelMessage("system", SYSTEM_PROMPT),
-            *history_context(command.context),
             ModelMessage("user", self.redactor.text(query)),
         ]
+        working = WorkingContext(self.model, command.context, deadline, trace, self.max_model_calls - 2)
         context = EvidenceContext()
         tools = DiagnosticTools(self.runtime, context, command.host, self.log_lines, self.log_bytes, group, query=query)
         if group is None:
@@ -172,7 +218,7 @@ class Diagnostics:
                 call, tools, messages, deadline, 0, trace, strict=tools.group is not None or tools.host_wide
             ):
                 yield event
-        async for event in self._explore(messages, tools, deadline, trace, int(call is not None)):
+        async for event in self._explore(messages, tools, working, int(call is not None)):
             yield event
         if context.selection:
             yield {
@@ -183,8 +229,9 @@ class Diagnostics:
             yield {"type": "turn.completed", "turn_id": trace.turn_id}
             return
         origin = ActionOrigin(command.request_id, command.turn_id) if command.request_id else None
-        async for event in self._answer_turn(query, messages, context, command.actor, deadline, trace, origin):
+        async for event in self._answer_turn(query, messages, context, command.actor, working, origin):
             yield event
+        command.retain_context(working.history)
         yield {"type": "turn.completed", "turn_id": trace.turn_id}
 
     def _selected_read(self, tools: DiagnosticTools) -> ToolCall | None:
@@ -203,15 +250,13 @@ class Diagnostics:
         messages: list[ModelMessage],
         context: EvidenceContext,
         actor: str,
-        deadline: float,
-        trace: DiagnosticTrace,
+        working: WorkingContext,
         origin: ActionOrigin | None,
     ) -> AsyncGenerator[TurnEvent]:
         """Finalize a validated answer without mutating caller-owned history."""
         if messages[-1].role == "assistant" and not messages[-1].tool_calls:
             messages = messages[:-1]
-        messages.append(ModelMessage("user", final_prompt(self.redactor.text(query), context)))
-        async for event in self._finalize(messages, context, actor, deadline, trace, origin):
+        async for event in self._finalize(self.redactor.text(query), messages, context, actor, working, origin):
             yield event
 
     async def _discover(
@@ -226,7 +271,7 @@ class Diagnostics:
         """Retain discovered identities and expose group choices before model-selected evidence reads."""
         yield {"type": "tool.started", "turn_id": trace.turn_id, "tool": "resolve_target"}
         yield trace.begin("tool", "resolve_target")
-        resolved = await _before_deadline(
+        resolved = await before_deadline(
             deadline, lambda: resolve_target(self.runtime, tools.host, query, container_id)
         )
         tools.inventory, tools.group, tools.candidates = resolved.containers, resolved.group, resolved.candidates
@@ -278,49 +323,39 @@ class Diagnostics:
         self,
         messages: list[ModelMessage],
         tools: DiagnosticTools,
-        deadline: float,
-        trace: DiagnosticTrace,
+        working: WorkingContext,
         used: int = 0,
     ) -> AsyncGenerator[TurnEvent]:
         """Collect evidence within shared model, tool, and wall-clock budgets."""
         if tools.context.selection:
             return
+        trace = working.trace
         tool_calls = used
-        for _ in range(self.max_model_calls - 2):
+        while working.exploration_calls:
+            async for event in working.prepare(partial(_exploration_input, messages, tools.context), exploring=True):
+                yield event
+            working.exploration_calls -= 1
             yield trace.begin("model", "collect_evidence")
-            reply = await _before_deadline(deadline, lambda: self.model.complete(messages, tool_specs()))
+            reply = await working.generate()
             yield trace.finish(reply=reply)
-            yield self._context_budget(trace.turn_id, reply)
+            yield working.reply_event(reply)
             messages.append(ModelMessage("assistant", reply.content, reply.tool_calls, native=reply.native))
             if self._exploration_complete(reply, tools, messages):
                 break
             reused = tools.reused_reads
-            async for event in self._tool_batch(reply.tool_calls, tools, messages, deadline, tool_calls, trace):
+            async for event in self._tool_batch(reply.tool_calls, tools, messages, working.deadline, tool_calls, trace):
                 yield event
             tool_calls += len(reply.tool_calls)
-            if (
-                tools.context.selection
-                or tool_calls >= self.max_tool_calls
-                or (reply.tool_calls and tools.reused_reads - reused == len(reply.tool_calls))
-            ):
+            if self._stop_exploring(reply, tools, tool_calls, reused):
                 break
 
-    def _context_budget(self, turn_id: str, reply: ModelReply) -> ContextBudgetEvent:
-        """Publish bounded occupancy for this reply without accumulating earlier calls."""
-        context = reply.context
-        count, window = (context.used_tokens, context.window_tokens) if context is not None else (None, None)
-        used = count if count is not None and 0 <= count <= MAX_CONTEXT_TOKENS else None
-        budget = ContextBudget(
-            used_tokens=used,
-            window_tokens=window if window is not None and 0 < window <= MAX_CONTEXT_TOKENS else None,
-            scope=context.scope if context is not None else "total",
-            measurement="provider" if used is not None else "unavailable",
+    def _stop_exploring(self, reply: ModelReply, tools: DiagnosticTools, tool_calls: int, reused: int) -> bool:
+        """Finish after clarification, the tool allowance, or a wholly repeated read batch."""
+        return (
+            tools.context.selection is not None
+            or tool_calls >= self.max_tool_calls
+            or bool(reply.tool_calls and tools.reused_reads - reused == len(reply.tool_calls))
         )
-        return {
-            "type": "context.budget",
-            "turn_id": turn_id,
-            "budget": cast(JsonObject, budget.model_dump(mode="json")),
-        }
 
     def _exploration_complete(self, reply: ModelReply, tools: DiagnosticTools, messages: list[ModelMessage]) -> bool:
         """Keep prose-only clarification from skipping evidence collection within the existing model budget."""
@@ -389,28 +424,36 @@ class Diagnostics:
         try:
             if used >= self.max_tool_calls:
                 raise DockSightError("tool_limit", "Tool budget exhausted", ErrorKind.CONFLICT)
-            return await _before_deadline(deadline, lambda: tools.execute(call))
+            return await before_deadline(deadline, lambda: tools.execute(call))
+        except LogReadError as exc:
+            return {
+                "error": exc.code,
+                "message": exc.message,
+                "container_evidence_id": exc.container.id,
+                "container_data": exc.container.data,
+            }
         except DockSightError as exc:
             return {"error": exc.code, "message": exc.message}
 
     async def _finalize(
         self,
+        query: str,
         messages: list[ModelMessage],
         context: EvidenceContext,
         actor: str,
-        deadline: float,
-        trace: DiagnosticTrace,
+        working: WorkingContext,
         origin: ActionOrigin | None,
     ) -> AsyncGenerator[TurnEvent]:
         """Validate the final proposal and allow one budgeted schema or evidence repair."""
-        instruction = messages[-1].content
+        trace = working.trace
+        repair: Repair | None = None
         for attempt in range(2):
+            async for event in working.prepare(partial(_answer_input, query, messages, context, repair)):
+                yield event
             yield trace.begin("model", "repair_response" if attempt else "final_response")
-            reply = await _before_deadline(
-                deadline, lambda: self.model.complete(messages, schema=proposal_schema(context))
-            )
+            reply = await working.generate()
             yield trace.finish(reply=reply, preview=True)
-            yield self._context_budget(trace.turn_id, reply)
+            yield working.reply_event(reply)
             yield trace.begin("validation", "validate_diagnosis")
             try:
                 if reply.tool_calls:
@@ -418,10 +461,11 @@ class Diagnostics:
                         "invalid_model_response", "Final response must not call tools", ErrorKind.DEPENDENCY
                     )
                 proposal = DiagnosisProposal.model_validate_json(reply.content)
+                _validate_citations(proposal, working.current.citations)
                 _redact_narrative(proposal, self.redactor)
 
-                answer = await _before_deadline(
-                    deadline, partial(self.assembler.build, proposal, context, actor, origin)
+                answer = await before_deadline(
+                    working.deadline, partial(self.assembler.build, proposal, context, actor, origin)
                 )
             except (ValidationError, DockSightError) as exc:
                 yield trace.finish(
@@ -434,12 +478,7 @@ class Diagnostics:
                         "Model could not produce a valid evidence-backed diagnosis",
                         ErrorKind.DEPENDENCY,
                     ) from exc
-                messages.extend(
-                    [
-                        ModelMessage("assistant", reply.content),
-                        ModelMessage("user", repair_feedback(exc, context, instruction)),
-                    ]
-                )
+                repair = exc, reply.content
                 continue
             yield trace.finish()
             yield {

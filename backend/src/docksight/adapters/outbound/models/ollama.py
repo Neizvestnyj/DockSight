@@ -1,5 +1,7 @@
 import json
 from collections.abc import Sequence
+from dataclasses import replace
+from functools import partial
 from typing import Any
 from uuid import uuid4
 
@@ -7,7 +9,16 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from docksight.adapters.outbound.models.common import parse_object, provider_error
-from docksight.application.ports.models import ModelContext, ModelMessage, ModelReply, ToolCall, ToolSpec
+from docksight.application.diagnostics.context_budget import assess_input, output_limit
+from docksight.application.ports.models import (
+    InputAssessment,
+    ModelContext,
+    ModelLimits,
+    ModelMessage,
+    ModelReply,
+    ToolCall,
+    ToolSpec,
+)
 from docksight.domain.diagnostics import JsonObject
 from docksight.domain.errors import DockSightError, ErrorKind
 
@@ -103,20 +114,25 @@ class OllamaModel:
         self.model = model
         self.max_tokens = max_tokens
         self.context_length = context_length
+        self.limits = ModelLimits("total", context_length)
 
-    async def complete(
+    def _body(
         self,
         messages: Sequence[ModelMessage],
-        tools: Sequence[ToolSpec] = (),
-        schema: JsonObject | None = None,
-    ) -> ModelReply:
-        """Request native tool calls or schema output with thinking disabled."""
+        tools: Sequence[ToolSpec],
+        schema: JsonObject | None,
+    ) -> dict[str, Any]:
+        """Encode the same messages, tools, schema instruction, and limits for both paths."""
         body: dict[str, Any] = {
             "model": self.model,
             "messages": _messages(messages),
             "stream": False,
             "think": False,
-            "options": {"temperature": 0, "num_predict": self.max_tokens, "num_ctx": self.context_length},
+            "options": {
+                "temperature": 0,
+                "num_predict": output_limit(self.limits, self.max_tokens),
+                "num_ctx": self.context_length,
+            },
         }
         if schema is not None:
             body["format"] = schema
@@ -139,11 +155,37 @@ class OllamaModel:
                 }
                 for tool in tools
             ]
+        return body
+
+    async def assess(
+        self,
+        messages: Sequence[ModelMessage],
+        tools: Sequence[ToolSpec] = (),
+        schema: JsonObject | None = None,
+    ) -> InputAssessment:
+        """Measure the entire submitted prompt before Ollama can truncate it."""
+        body = self._body(messages, tools, schema)
+        prompt = {key: value for key, value in body.items() if key != "format"}
+        assessment = assess_input(prompt, self.limits, self.max_tokens)
+        return replace(assessment, generate=partial(self._complete, body, assessment.output_limit))
+
+    async def complete(
+        self,
+        messages: Sequence[ModelMessage],
+        tools: Sequence[ToolSpec] = (),
+        schema: JsonObject | None = None,
+    ) -> ModelReply:
+        """Request native tool calls or schema output with thinking disabled."""
+        body = self._body(messages, tools, schema)
+        return await self._complete(body, output_limit(self.limits, self.max_tokens))
+
+    async def _complete(self, body: dict[str, Any], output_tokens: int) -> ModelReply:
+        """Send the prepared request and report the resulting processed usage."""
         try:
             response = await self.client.post("/api/chat", json=body)
             if response.is_error:
                 raise provider_error(response.status_code)
-            return _reply(response.json(), self.max_tokens, self.context_length)
+            return _reply(response.json(), output_tokens, self.context_length)
         except httpx.TimeoutException as exc:
             raise DockSightError("provider_timeout", "Model provider timed out", ErrorKind.TIMEOUT) from exc
         except httpx.HTTPError as exc:

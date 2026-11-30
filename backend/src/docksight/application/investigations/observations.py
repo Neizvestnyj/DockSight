@@ -20,6 +20,7 @@ _OPERATIONS: Final = _TOOLS | {
     "collect_evidence",
     "final_response",
     "repair_response",
+    "summarize_context",
     "validate_diagnosis",
     "unapproved_tool",
 }

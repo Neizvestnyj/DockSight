@@ -12,7 +12,7 @@ from docksight.adapters.outbound.models.openai import OpenAIModel
 from docksight.adapters.outbound.models.status import ModelAvailability
 from docksight.application.model_catalog import CatalogCache, ModelSelection, ProvidersView, ProviderView
 from docksight.application.model_choices import ModelChoices
-from docksight.application.ports.models import ModelPort
+from docksight.application.ports.models import ModelLimits, ModelPort
 from docksight.application.ports.status import ModelStatusPort
 from docksight.domain.errors import DockSightError, ErrorKind
 
@@ -37,6 +37,14 @@ BASES: Final = {
     "anthropic": "https://api.anthropic.com/",
     "gemini": GEMINI_OPENAI_BASE_URL,
 }
+
+
+def configured_limits(settings: Settings, endpoint: str) -> dict[str, ModelLimits]:
+    """Read only context declarations for the generation client's effective endpoint."""
+    return {
+        model: ModelLimits(limit.scope, limit.window_tokens, limit.output_tokens)
+        for model, limit in settings.model_context_limits.get(endpoint.rstrip("/"), {}).items()
+    }
 
 
 class _Connection:
