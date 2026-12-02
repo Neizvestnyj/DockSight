@@ -8,7 +8,7 @@ import styles from './QuestionComposer.module.css';
 
 /** Label the completed change consistently in details and announcements. */
 function changeLabel(change: ContextChange) {
-  return change.kind === 'trimmed' ? 'Older context trimmed' : 'Context compacted';
+  return change.kind === 'trimmed' ? 'Some history was omitted from model input' : 'Context compacted';
 }
 
 /** Show a compact occupancy ring with labelled measurement and context-change details. */
@@ -79,10 +79,11 @@ function ContextRing({ budget }: { budget?: ContextBudget }) {
   );
 }
 
-/** Keep the model, measurement type, and change history available when the ring is opened. */
+/** Separate current context usage from changes to the model's context. */
 function ContextDetails({ reading: { model, budget }, demo }: { reading: ContextReading; demo: boolean }) {
   const { t } = useLocale();
   const change = budget?.last_context_change;
+  const compacting = budget?.state === 'compacting';
   return (
     <span className={styles['context-details']}>
       {demo && <span>{t('Demo · Simulated context')}</span>}
@@ -92,9 +93,12 @@ function ContextDetails({ reading: { model, budget }, demo }: { reading: Context
         </span>
       )}
       <ContextUsage budget={budget} />
-      {budget?.measurement === 'estimate' && <span>{t('Estimate')}</span>}
-      {budget?.state === 'compacting' && <span>{t('Compacting context…')}</span>}
-      {change && <ContextChangeDetails change={change} />}
+      {(compacting || change) && (
+        <span className={styles['context-change-details']} role="group" aria-label={t('Context changes')}>
+          {compacting && <span>{t('Compacting context…')}</span>}
+          {change && <ContextChangeDetails change={change} />}
+        </span>
+      )}
     </span>
   );
 }
@@ -121,11 +125,11 @@ function ContextChangeDetails({ change }: { change: ContextChange }) {
   const { t, locale } = useLocale();
   const before = change.before_tokens?.toLocaleString(locale);
   const after = change.after_tokens?.toLocaleString(locale);
-  const label = change.kind === 'provider_compacted' ? '{usage} input tokens' : '{usage} input tokens (estimate)';
+  const prefix = change.kind === 'provider_compacted' ? '' : '≈';
   return (
     <>
       <strong>{t(changeLabel(change))}</strong>
-      {before && after && <span>{t(label, { usage: `${before} → ${after}` })}</span>}
+      {before && after && <span>{t('{usage} input tokens', { usage: `${prefix}${before} → ${prefix}${after}` })}</span>}
     </>
   );
 }

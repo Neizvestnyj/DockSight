@@ -8,8 +8,8 @@ Dates record merges into `master` unless a release date is set separately. Versi
 
 ### Added
 
-- Show the accepted model's context usage and announce context compaction in the composer using opt-in saved-turn
-  API responses and live snapshot streams.
+- Show live context usage in the composer with `≈` for estimates. Report compaction and history omitted from model
+  input separately from the token count.
 - Fit Ollama, Google Gemini, and configured compatible requests to their context limits. Retain a recap for
   follow-ups, shorten oversized tool results for the model, and preserve the full investigation archive.
   Exact Gemini limit declarations take precedence over model metadata.

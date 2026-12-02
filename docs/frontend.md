@@ -85,8 +85,9 @@ After backend restart, abandoned turns are marked interrupted rather than resume
 
 The composer ring follows the accepted turn's model and latest context measurement. When idle, it uses the newest
 loaded measurement for the selected provider and model. Opening an earlier answer leaves the ring on the active turn.
-Hover, focus, or tap the ring to view token counts, input-only scope, estimates, unknown limits, and any recent context
-change. The client announces live changes once per turn and sequence. Reopening a chat restores recorded details.
+Hover, focus, or tap the ring to view token counts and the window limit. Estimates start with `≈`. A separate section
+shows changes to the model's context. History omitted from model input stays in the chat. The client announces live
+changes once per turn and sequence. Reopening a chat restores recorded details.
 Demo context counts are simulated. See [context usage](api.md#context-usage).
 
 ## Interface and evidence

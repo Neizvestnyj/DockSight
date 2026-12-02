@@ -151,10 +151,12 @@ test('shows and announces only the accepted turn’s live context', async ({ pag
     state: 'compacting',
   };
   releaseFirst();
-  await expect(detail).toContainText('0 input tokens');
+  await expect(detail).toContainText('≈0 input tokens');
   await expect(detail).toContainText('Context window unknown');
-  await expect(detail).toContainText('Estimate');
-  await expect(detail).toContainText('Compacting context…');
+  await expect(detail).not.toContainText('Estimate');
+  const changes = detail.getByRole('group', { name: 'Context changes' });
+  await expect(changes).toContainText('Compacting context…');
+  await expect(changes).toHaveCSS('border-top-style', 'solid');
   if (wasAbove)
     await expect
       .poll(async () => (await detail.boundingBox())!.y + (await detail.boundingBox())!.height)
@@ -168,11 +170,11 @@ test('shows and announces only the accepted turn’s live context', async ({ pag
   turn.revision++;
   turn.context_budget = { ...measured, used_tokens: 6_000, last_context_change: change };
   await expect(announcement).toHaveText('Context compacted');
-  await expect(detail).toContainText('11,800 → 6,000 input tokens');
+  await expect(changes).toContainText('≈11,800 → ≈6,000 input tokens');
   turn.revision++;
   turn.context_budget = { ...turn.context_budget, used_tokens: 6_100 };
   await expect(detail).toContainText('6,100 / 16,384 input tokens');
-  await expect(detail).toContainText('11,800 → 6,000 input tokens');
+  await expect(changes).toContainText('≈11,800 → ≈6,000 input tokens');
 
   turn.revision++;
   turn.state = 'completed';
@@ -212,12 +214,12 @@ test('shows and announces only the accepted turn’s live context', async ({ pag
     used_tokens: 0,
     last_context_change: { sequence: 1, kind: 'trimmed', before_tokens: null, after_tokens: null },
   };
-  await expect(announcement).toHaveText('Older context trimmed');
+  await expect(announcement).toHaveText('Some history was omitted from model input');
   await page.getByRole('button', { name: 'Stop diagnosis' }).click();
   await expect.poll(() => api.cancellations).toEqual([next.id]);
   await page.reload();
   await ring.click();
-  await expect(detail).toContainText('Older context trimmed');
+  await expect(changes).toContainText('Some history was omitted from model input');
   await expect(detail).toContainText('0 / 16,384 input tokens');
   await expect(announcement).toBeEmpty();
 });

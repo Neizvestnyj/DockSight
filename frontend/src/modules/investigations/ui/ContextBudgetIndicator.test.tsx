@@ -31,9 +31,11 @@ it.each([
   const details = screen.getByRole('tooltip', { hidden: true });
   expect(within(details).getByText(usage)).toBeInTheDocument();
   expect(details).toHaveTextContent('Context window unknown');
-  expect(details.textContent?.includes('Estimate')).toBe(measurement === 'estimate');
-  expect(details).toHaveTextContent('Older context trimmed');
-  expect(details).toHaveTextContent('1,200 → 0 input tokens (estimate)');
+  expect(details).not.toHaveTextContent(/estimate/i);
+  const changes = within(details).getByRole('group', { hidden: true });
+  expect(within(changes).getByText('Some history was omitted from model input')).toBeInTheDocument();
+  expect(within(changes).getByText('≈1,200 → ≈0 input tokens')).toBeInTheDocument();
+  expect(changes).not.toContainElement(within(details).getByText(usage));
   expect(trigger).toHaveAccessibleDescription(/Context window unknown/);
   fireEvent.keyDown(trigger, { key: 'Escape' });
   expect(screen.queryByRole('tooltip', { hidden: true })).toBeNull();
