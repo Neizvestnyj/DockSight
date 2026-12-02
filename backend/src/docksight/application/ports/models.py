@@ -34,7 +34,8 @@ class ModelMessage:
     tool_calls: tuple[ToolCall, ...] = ()
     tool_call_id: str | None = None
     tool_name: str | None = None
-    native: tuple[JsonObject, ...] = ()
+    native: tuple[JsonObject, ...] = field(default=(), repr=False)
+    compacted: bool = False
 
 
 @dataclass(frozen=True)
@@ -60,10 +61,11 @@ class ModelReply:
 
     content: str
     tool_calls: tuple[ToolCall, ...] = ()
-    native: tuple[JsonObject, ...] = ()
+    native: tuple[JsonObject, ...] = field(default=(), repr=False)
     input_tokens: int | None = None
     output_tokens: int | None = None
     context: ModelContext | None = None
+    compaction: tuple[JsonObject, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True)

@@ -309,6 +309,51 @@ def assert_snapshot_routes(
         assert frame(iter(observed.text.splitlines())) == expected
 
 
+class NativeCompactionModel(BlockingModel):
+    """Emit one usable private compaction before returning a measured final answer."""
+
+    async def complete(
+        self,
+        messages: Sequence[ModelMessage],
+        tools: Sequence[ToolSpec] = (),
+        schema: JsonObject | None = None,
+    ) -> ModelReply:
+        """Add private continuation only to the exploration response."""
+        reply = await super().complete(messages, tools, schema)
+        if schema is not None:
+            assert any(message.native for message in messages)
+            return reply
+        block: JsonObject = {"type": "compaction", "encrypted_content": "private-opaque-compaction-sentinel"}
+        return ModelReply(reply.content, native=(block,), context=reply.context, compaction=(block,))
+
+
+def test_saved_snapshot_keeps_native_compaction_signal_with_later_provider_occupancy(tmp_path: Path) -> None:
+    model = NativeCompactionModel()
+    with (
+        http_server(app_factory(tmp_path / "state.sqlite3", model)) as origin,
+        httpx.Client(base_url=origin, headers=HEADERS, timeout=15) as api,
+    ):
+        _, turn_id = accept(api)
+        assert model.started.wait(2)
+        model.unblock()
+        terminal = wait_terminal(api, turn_id, include_budget=True)
+    assert terminal["state"] == "completed"
+    assert terminal["context_budget"] == {
+        "used_tokens": 30,
+        "window_tokens": 16384,
+        "scope": "total",
+        "measurement": "provider",
+        "state": "ready",
+        "last_context_change": {
+            "sequence": 1,
+            "kind": "provider_compacted",
+            "before_tokens": None,
+            "after_tokens": None,
+        },
+    }
+    assert "private-opaque-compaction-sentinel" not in repr(terminal)
+
+
 def question() -> StartTurn:
     """Provide an independent investigation and submission for a saved-turn lifecycle test."""
     return StartTurn(

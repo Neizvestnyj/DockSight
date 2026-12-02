@@ -180,7 +180,11 @@ class WorkingContext:
         """Prefer verified processed occupancy when available and otherwise keep the estimate."""
         context = reply.context
         used = _bounded(context.used_tokens) if context is not None else None
-        if used is None and self._measurement is not None:
+        change = None
+        if reply.compaction:
+            self._change_sequence += 1
+            change = ContextChange(sequence=self._change_sequence, kind="provider_compacted")
+        if used is None and self._measurement is not None and change is None:
             return self._estimate(self._measurement)
         return self._event(
             ContextBudget(
@@ -188,6 +192,7 @@ class WorkingContext:
                 window_tokens=_bounded(context.window_tokens, minimum=1) if context is not None else None,
                 scope=context.scope if context is not None else "total",
                 measurement="provider" if used is not None else "unavailable",
+                last_context_change=change,
             )
         )
 

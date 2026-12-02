@@ -12,6 +12,9 @@ Dates record merges into `master` unless a release date is set separately. Versi
   API responses and live snapshot streams.
 - Fit Ollama, Google Gemini, and configured compatible requests to their context limits. Retain a recap for
   follow-ups, shorten oversized tool results for the model, and preserve the full investigation archive.
+  Exact Gemini limit declarations take precedence over model metadata.
+- Use native context compaction for supported OpenAI and Anthropic models while retaining fresh evidence for final
+  diagnoses and preserving context-change indicators across saved turn reads.
 
 ## [1.0.0] - 2026-11-25
 

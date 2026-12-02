@@ -53,6 +53,51 @@ async def test_custom_preflight_uses_only_the_selected_models_configured_limit(k
     assert budget.input_limit == (4096 if known else None)
 
 
+async def test_official_gemini_uses_declared_limit_before_unavailable_metadata() -> None:
+    metadata_paths: list[str] = []
+    caps: list[int] = []
+
+    def metadata_reply(request: httpx.Request) -> httpx.Response:
+        """Return a forbidden response if the adapter looks up declared model limits."""
+        metadata_paths.append(request.url.path)
+        return httpx.Response(403)
+
+    def generate(request: httpx2.Request) -> httpx2.Response:
+        """Record the exact generation cap and return an ordinary completed diagnosis."""
+        caps.append(json.loads(request.content)["max_tokens"])
+        return httpx2.Response(
+            200,
+            json={
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Ready"}}]
+            },
+        )
+
+    async with (
+        AsyncOpenAI(
+            api_key="test",
+            base_url=GEMINI_OPENAI_BASE_URL,
+            max_retries=0,
+            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(generate)),
+        ) as generation,
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(metadata_reply),
+            base_url=catalog.GEMINI_METADATA_BASE_URL,
+        ) as metadata,
+    ):
+        model = CompatibleModel(
+            generation,
+            "selected",
+            configured_limits={"selected": models.ModelLimits("input", 8192, 1024)},
+            metadata_limits=catalog.GeminiModelLimits(metadata),
+        )
+        assessment = await model.assess([ModelMessage("user", "Inspect")])
+        assert (assessment.input_limit, assessment.output_limit) == (8192, 1024)
+        assert assessment.generate is not None
+        await assessment.generate()
+    assert metadata_paths == []
+    assert caps == [1024]
+
+
 async def test_compatible_preflight_uses_same_generation_cap_after_limit_expiry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

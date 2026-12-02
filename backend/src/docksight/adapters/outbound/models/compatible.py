@@ -155,9 +155,12 @@ class CompatibleModel:
 
     async def _limits(self) -> ModelLimits:
         """Resolve limits against this adapter's endpoint and currently selected model."""
+        declared = self._configured_limits.get(self.model)
+        if declared is not None:
+            return declared
         if self._metadata_limits is not None:
             return await self._metadata_limits.get(self.model)
-        return self._configured_limits.get(self.model, ModelLimits("input"))
+        return ModelLimits("input")
 
     def _parameters(
         self,

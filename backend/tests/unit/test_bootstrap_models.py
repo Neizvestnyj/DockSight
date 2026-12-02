@@ -89,6 +89,53 @@ async def test_secondary_selections_share_clients_and_redact_all_configured_keys
         await components.close()
 
 
+@pytest.mark.parametrize("endpoint", ["https://api.openai.com/v1/", "https://example.test/v1/"])
+async def test_compaction_eligibility_follows_the_accepted_model_and_endpoint(
+    endpoint: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payloads: list[dict] = []
+
+    def reply(request: httpx2.Request) -> httpx2.Response:
+        """Observe the exact assessed generation payload through the installed SDK."""
+        payloads.append(json.loads(request.content))
+        return httpx2.Response(200, json={"status": "completed", "output": []})
+
+    def create_client(**options: object) -> AsyncOpenAI:
+        """Keep the effective endpoint and inject only the HTTP transport."""
+        transport = httpx2.MockTransport(reply)
+        return AsyncOpenAI(**options, http_client=httpx2.AsyncClient(transport=transport))
+
+    monkeypatch.setattr("docksight.bootstrap.AsyncOpenAI", create_client)
+    settings = Settings(
+        state_backend="memory",
+        api_token="test-token-at-least-24-characters",
+        openai_api_key="fixture-openai-key",
+        openai_base_url=endpoint,
+        provider_fallback_models={"openai": ("gpt-5.4", "fixture-model")},
+        model_context_limits={
+            endpoint: {"fixture-model": ConfiguredModelLimit(scope="total", window_tokens=8000)},
+        },
+        _env_file=None,
+    )
+    runtime = FakeRuntime()
+    components = build_components(settings, reader=runtime, writer=runtime, model=ScriptedModel([]))
+    try:
+        assert components.models is not None
+        for identity in ("gpt-5.4", "fixture-model"):
+            model, _ = await components.models.select(ModelSelection(provider="openai", model=identity))
+            assert isinstance(model, BudgetedModel)
+            assessment = await model.assess([ModelMessage("user", "Check")])
+            assert assessment.generate is not None
+            if identity == "fixture-model":
+                assert (assessment.input_limit, assessment.output_limit) == (4000, 4000)
+            await assessment.generate()
+    finally:
+        await components.close()
+    assert [row["model"] for row in payloads] == ["gpt-5.4", "fixture-model"]
+    assert ("context_management" in payloads[0]) == (endpoint == "https://api.openai.com/v1/")
+    assert "context_management" not in payloads[1]
+
+
 @pytest.mark.parametrize("provider", ["compatible", "gemini"])
 async def test_secondary_provider_uses_its_configured_tool_output_mode(
     provider: str, monkeypatch: pytest.MonkeyPatch

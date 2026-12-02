@@ -521,6 +521,7 @@ const russian = {
   'Context usage unavailable': 'Расход контекста неизвестен',
   'Context window unknown': 'Размер окна контекста неизвестен',
   '{usage} input tokens': '{usage} входных токенов',
+  '{usage} input tokens (estimate)': '{usage} входных токенов (оценка)',
   '{usage} tokens': '{usage} токенов',
   Estimate: 'Оценка',
   'Demo · Simulated context': 'Демо · Имитация контекста',

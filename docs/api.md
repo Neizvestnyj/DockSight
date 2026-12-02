@@ -239,10 +239,12 @@ Trace and progress updates preserve the latest usage and context change. A newer
 while retaining the change marker. A terminal read restores the budget after disconnection without opening SSE.
 
 Ollama reports processed input and output against its configured window. Its preflight estimate includes submitted
-input and reserved output. Google Gemini reports processed input against the input limit from model metadata.
-Configured compatible endpoints use their declared shared window or input scope. With no declared limit, preflight can
-show an estimate with `window_tokens: null`. OpenAI Responses and Anthropic Messages report shared-window usage with
-their respective cache accounting.
+input and reserved output. Google Gemini reports processed input against the metadata limit when no limit is declared.
+Configured endpoints use their declared shared window or input scope. With no declared or known limit, preflight can
+show an estimate with `window_tokens: null`. Native compaction reports `provider_compacted` when the provider returns
+a usable replay block. Anthropic reports post-compaction occupancy from its last message iteration, including cache
+reads and writes. OpenAI leaves occupancy unavailable for the compaction response when usage does not identify the
+remaining window. Completed local reductions contain estimates. Provider reductions omit non-comparable counts.
 
 The display archive is independent of model context. A successful turn can save a redacted recap and up to ten whole
 question and validated-summary pairs. The total context holds at most 32,000 characters. Failure or Stop keeps the
@@ -399,6 +401,9 @@ does not shrink the input, the server trims older context. It preserves complete
 The server may shorten model-facing tool results with omission markers. Final and repair JSON schemas constrain
 `evidence_ids` to fresh facts present in each model request. A compact catalog identifies their observation kind and
 exact container. The server validates proposals against those IDs and assembles cards from the original observations.
+When continuing a native compaction, the server restores the necessary fresh observations and current instructions.
+If compaction occurs during final generation, the server uses the remaining repair slot to regenerate the answer
+with those restored facts. A second compacted final reply fails the diagnosis.
 Actions revalidate Docker before execution.
 Available widget types depend on collected data:
 

@@ -7,7 +7,7 @@ from openai.types.responses import ResponseFunctionToolCallParam
 from pydantic import TypeAdapter
 
 from docksight.adapters.outbound.models.openai import OpenAIModel
-from docksight.application.ports.models import ModelMessage, ToolSpec
+from docksight.application.ports.models import ModelMessage, ToolCall, ToolSpec
 from docksight.domain.errors import DockSightError, ErrorKind
 
 
@@ -87,6 +87,104 @@ async def test_responses_preserves_native_reasoning_and_call_ids() -> None:
     TypeAdapter(ResponseFunctionToolCallParam).validate_python(replayed)
     assert "async_" not in replayed
     assert replayed["async"] is False
+
+
+async def test_responses_stateless_compaction_replays_tool_pairs_and_current_controls() -> None:
+    bodies: list[dict] = []
+    compact = {"type": "compaction", "id": "cmp_1", "encrypted_content": "opaque-compaction"}
+    update = {"type": "configuration_update", "id": "cu_1", "text": {"format": {"type": "text"}}}
+    call = {
+        "type": "function_call",
+        "id": "fc_1",
+        "call_id": "call_1",
+        "name": "inspect",
+        "arguments": "{}",
+        "status": "completed",
+    }
+
+    def reply(request: httpx2.Request) -> httpx2.Response:
+        """Capture the serialized request and return a compacted response on the first call."""
+        bodies.append(json.loads(request.content))
+        output = [compact, update, call] if len(bodies) == 1 else []
+        return httpx2.Response(200, json={"status": "completed", "output": output})
+
+    tool = ToolSpec("inspect", "Read", {"type": "object", "properties": {}})
+    schema = {"type": "object", "properties": {"summary": {"type": "string"}}}
+    system = ModelMessage("system", "Current instructions")
+    async with AsyncOpenAI(
+        api_key="test",
+        base_url="https://api.openai.com/v1/",
+        max_retries=0,
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(reply)),
+    ) as client:
+        model = OpenAIModel(client, "gpt-5.4")
+        selected = ToolCall("selected", "inspect", {})
+        first = await model.complete(
+            [
+                system,
+                ModelMessage("user", "Inspect"),
+                ModelMessage("assistant", tool_calls=(selected,)),
+                ModelMessage("tool", "{}", tool_call_id=selected.id),
+            ],
+            (tool,),
+        )
+        assert bodies[0]["context_management"][0]["type"] == "compaction"
+        assert bodies[0]["input"][-2]["call_id"] == bodies[0]["input"][-1]["call_id"] == "selected"
+        assert first.compaction == (compact, update)
+        await model.complete(
+            [
+                system,
+                ModelMessage("assistant", native=first.native, tool_calls=first.tool_calls),
+                ModelMessage("tool", '{"observation":"live"}', tool_call_id="call_1", tool_name="inspect"),
+                ModelMessage("user", "Return the final diagnosis"),
+            ],
+            schema=schema,
+        )
+    assert bodies[0]["tools"][0]["name"] == "inspect"
+    final = bodies[1]
+    assert final["store"] is False
+    assert "previous_response_id" not in final
+    assert final["instructions"] == "Current instructions"
+    assert [item.get("type") for item in final["input"][:4]] == [
+        "compaction",
+        "configuration_update",
+        "function_call",
+        "function_call_output",
+    ]
+    assert final["input"][:2] == [compact, update]
+    assert final["input"][2]["call_id"] == final["input"][3]["call_id"]
+    assert final["text"]["format"]["schema"]["required"] == ["summary"]
+    assert final["input"][-2] == {"type": "configuration_update", "text": final["text"]}
+
+
+@pytest.mark.parametrize("bad_payload", [None, "", "  ", 123])
+async def test_responses_discards_unusable_compaction_without_using_aggregate_occupancy(bad_payload: object) -> None:
+    def reply(request: httpx2.Request) -> httpx2.Response:
+        """Supply malformed compaction alongside otherwise usable generation."""
+        assert json.loads(request.content)["store"] is False
+        return httpx2.Response(
+            200,
+            json={
+                "status": "completed",
+                "output": [
+                    {"type": "compaction", "id": "cmp_1", "encrypted_content": bad_payload},
+                    {"type": "message", "content": [{"type": "output_text", "text": "Done"}]},
+                ],
+                "usage": {"input_tokens": 200_000, "output_tokens": 300, "total_tokens": 200_300},
+            },
+        )
+
+    async with AsyncOpenAI(
+        api_key="test",
+        base_url="https://api.openai.com/v1/",
+        max_retries=0,
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(reply)),
+    ) as client:
+        answer = await OpenAIModel(client, "gpt-5.4").complete([ModelMessage("user", "Inspect")])
+    assert answer.content == "Done"
+    assert not answer.compaction
+    assert all(item["type"] != "compaction" for item in answer.native)
+    assert answer.context is not None and answer.context.used_tokens is None
 
 
 @pytest.mark.parametrize(

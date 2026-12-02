@@ -104,10 +104,9 @@ function ContextUsage({ budget }: { budget?: ContextBudget }) {
   const { t, locale } = useLocale();
   const used = measuredTokens(budget);
   const limit = budget?.window_tokens ?? null;
-  const usage = [used, limit]
-    .filter((value) => value !== null)
-    .map((value) => value.toLocaleString(locale))
-    .join(' / ');
+  const estimatePrefix = budget?.measurement === 'estimate' ? '≈' : '';
+  const measured = used === null ? null : `${estimatePrefix}${used.toLocaleString(locale)}`;
+  const usage = [measured, limit?.toLocaleString(locale)].filter((value) => value != null).join(' / ');
   const tokenLabel = budget?.scope === 'input' ? '{usage} input tokens' : '{usage} tokens';
   return (
     <>
@@ -117,15 +116,16 @@ function ContextUsage({ budget }: { budget?: ContextBudget }) {
   );
 }
 
-/** Show a measured reduction when the provider can compare the input counts. */
+/** Keep the source of historical input counts independent of current usage. */
 function ContextChangeDetails({ change }: { change: ContextChange }) {
   const { t, locale } = useLocale();
   const before = change.before_tokens?.toLocaleString(locale);
   const after = change.after_tokens?.toLocaleString(locale);
+  const label = change.kind === 'provider_compacted' ? '{usage} input tokens' : '{usage} input tokens (estimate)';
   return (
     <>
       <strong>{t(changeLabel(change))}</strong>
-      {before && after && <span>{t('{usage} input tokens', { usage: `${before} → ${after}` })}</span>}
+      {before && after && <span>{t(label, { usage: `${before} → ${after}` })}</span>}
     </>
   );
 }

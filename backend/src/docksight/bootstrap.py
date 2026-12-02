@@ -335,18 +335,19 @@ def _openai_model(
     )
     closers.append(client.close)
     probe = _build_probe(settings, str(client.base_url), {**client.auth_headers, **client.default_headers}, closers)
-    if settings.provider == "openai":
-        return OpenAIModel(client, settings.model, settings.model_max_tokens), probe
     from docksight.bootstrap_models import configured_limits
 
     endpoint = str(client.base_url)
+    limits = configured_limits(settings, endpoint)
+    if settings.provider == "openai":
+        return OpenAIModel(client, settings.model, settings.model_max_tokens, limits), probe
     return CompatibleModel(
         client,
         settings.model,
         settings.model_max_tokens,
         settings.model_structured_output,
         require_tool_signatures=settings.provider == "gemini",
-        configured_limits=configured_limits(settings, endpoint),
+        configured_limits=limits,
         metadata_limits=_gemini_metadata(settings.provider, endpoint, key, closers),
     ), probe
 
@@ -384,7 +385,10 @@ def _build_model(
             {**anthropic_client.auth_headers, **anthropic_client.default_headers},
             closers,
         )
-        return AnthropicModel(anthropic_client, settings.model, settings.model_max_tokens), probe
+        from docksight.bootstrap_models import configured_limits
+
+        limits = configured_limits(settings, str(anthropic_client.base_url))
+        return AnthropicModel(anthropic_client, settings.model, settings.model_max_tokens, limits), probe
     return _openai_model(settings, key, closers)
 
 

@@ -9,6 +9,7 @@ import pytest
 from docksight.adapters.outbound.memory.actions import MemoryActions
 from docksight.application.actions import Actions
 from docksight.application.diagnostics.use_case import Diagnostics
+from docksight.application.events import TurnEvent
 from docksight.application.investigations.contracts import ContextHistory, ContextPair, DiagnosticCommand
 from docksight.application.ports import models
 from docksight.application.ports.models import ModelContext, ModelMessage, ModelReply, ToolCall
@@ -440,6 +441,113 @@ async def test_final_generation_repeats_the_current_question_without_its_credent
     assert events[-1]["type"] == "turn.completed"
     assert "Check container worker; token=[REDACTED]" in model.requests[-1][0][-1].content
     assert all("fixture-credential" not in message.content for messages, _ in model.requests for message in messages)
+
+
+def native_replies(compacted_phase: str, compacted: tuple[JsonObject, ...]) -> list[ModelReply]:
+    """Give compaction to exploration or either kind of first structured response."""
+    exploring = compacted if compacted_phase == "exploration" else ()
+    final = compacted if compacted_phase != "exploration" else ()
+    responses = [ModelReply("Discard this exploration draft", native=exploring, compaction=exploring)]
+    if final:
+        provisional = json.loads(proposal()) | {"summary": "Provisional compacted answer"}
+        content = json.dumps(provisional) if compacted_phase == "valid_final" else "Invalid final proposal"
+        responses.append(ModelReply(content, native=final, compaction=final))
+    responses.append(ModelReply(proposal()))
+    return responses
+
+
+@pytest.mark.parametrize("compacted_phase", ["exploration", "invalid_final", "valid_final"])
+async def test_native_compaction_survives_disposable_text_and_restores_fresh_facts(compacted_phase: str) -> None:
+    compacted: tuple[JsonObject, ...] = ({"type": "compaction", "encrypted_content": "opaque-sentinel"},)
+    model = ScriptedModel(native_replies(compacted_phase, compacted))
+    runtime = FakeRuntime()
+    with patch.object(model, "complete", wraps=model.complete) as complete:
+        events = [
+            event
+            async for event in diagnostic_stream(
+                Diagnostics(runtime, model, Redactor()),
+                "alice",
+                "local",
+                "Check the container",
+                container_id=runtime.item.id,
+            )
+        ]
+    assert events[-1]["type"] == "turn.completed"
+    answer = next(event["answer"] for event in events if event["type"] == "answer.ready")
+    assert answer["summary"] == json.loads(proposal())["summary"]
+    assert "Provisional compacted answer" not in repr(events)
+    messages, _ = model.requests[-1]
+    schema = complete.call_args.kwargs["schema"]
+    anchor = next(index for index, message in enumerate(messages) if message.native == compacted)
+    assert messages[0].role == "system"
+    assert not any("Discard this exploration draft" in message.content for message in messages)
+    assert schema is not None
+    assert schema["properties"]["evidence_ids"]["items"]["enum"] == ["e1", "e2"]
+    restored = " ".join(message.content for message in messages[anchor + 1 :])
+    assert '"evidence_id": "e1"' in restored and runtime.item.id in restored
+    assert_native_compaction_events(events)
+
+
+def assert_native_compaction_events(events: Sequence[TurnEvent]) -> None:
+    """Confirm one usable change without exposing the original block or an unobserved start."""
+    budgets = [event["budget"] for event in events if event["type"] == "context.budget"]
+    changes = [budget["last_context_change"] for budget in budgets if budget["last_context_change"]]
+    assert changes == [{"sequence": 1, "kind": "provider_compacted", "before_tokens": None, "after_tokens": None}]
+    assert "opaque-sentinel" not in repr(events)
+    assert {budget["state"] for budget in budgets} == {"ready"}
+
+
+async def test_repeated_final_compaction_cannot_publish_a_provisional_answer() -> None:
+    compacted: tuple[JsonObject, ...] = ({"type": "compaction", "encrypted_content": "opaque-sentinel"},)
+    reply = ModelReply(proposal(), native=compacted, compaction=compacted)
+    model = ScriptedModel([ModelReply("Ready"), reply, reply])
+    runtime = FakeRuntime()
+    events = [
+        event
+        async for event in diagnostic_stream(
+            Diagnostics(runtime, model, Redactor()), "alice", "local", "Inspect", container_id=runtime.item.id
+        )
+    ]
+    assert len(model.requests) == 3
+    assert not any(event["type"] == "answer.ready" for event in events)
+    assert events[-1]["type"] == "turn.failed" and events[-1]["code"] == "invalid_diagnosis"
+
+
+async def test_compaction_keeps_restored_facts_in_place_as_more_tool_pairs_arrive() -> None:
+    runtime = FakeRuntime()
+    arguments = {"container_id": runtime.item.id}
+    stats = ToolCall("stats", "get_container_stats", arguments)
+    inspect = ToolCall("inspect", "inspect_container", arguments)
+    compacted: tuple[JsonObject, ...] = ({"type": "compaction", "content": "private-summary"},)
+    model = ScriptedModel(
+        [
+            ModelReply("", (stats,), native=compacted, compaction=compacted),
+            ModelReply("", (inspect,)),
+            ModelReply("Ready"),
+            ModelReply(proposal()),
+        ]
+    )
+    events = [
+        event
+        async for event in diagnostic_stream(
+            Diagnostics(runtime, model, Redactor(), max_model_calls=5),
+            "alice",
+            "local",
+            "Inspect",
+            container_id=runtime.item.id,
+        )
+    ]
+    assert events[-1]["type"] == "turn.completed"
+    first_followup, _ = model.requests[1]
+    second_followup, _ = model.requests[2]
+    assert second_followup[: len(first_followup)] == first_followup
+    anchor = next(index for index, message in enumerate(second_followup) if message.compacted)
+    assert second_followup[anchor].tool_calls == (stats,)
+    assert second_followup[anchor + 1].tool_call_id == stats.id
+    assert '"container_evidence_id": "e1"' in second_followup[anchor + 2].content
+    assert '"evidence_id": "e2"' in second_followup[anchor + 2].content
+    assert second_followup[-2].tool_calls == (inspect,)
+    assert second_followup[-1].tool_call_id == inspect.id
 
 
 @pytest.mark.parametrize("additional_read", [False, True])

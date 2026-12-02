@@ -66,6 +66,8 @@ contracts. The composition root may import both to construct the application.
   Before each model call, the selected adapter measures the encoded prompt, tools, and output options. For known
   limits, a turn can summarize prior history, trim it, and shorten model-facing tool results. Only the facts retained
   in the model request are eligible citations. The server owns the complete observations and action targets.
+  Supported OpenAI and Anthropic models can compact within a generation call. Native continuation stays in memory
+  for the turn. A later request restores current instructions, tool pairs, and fresh observations after compaction.
 - Schema and evidence-reference validation do not verify explanations. Causal regression tests detect selected known
   contradictions. They do not filter runtime responses.
 
