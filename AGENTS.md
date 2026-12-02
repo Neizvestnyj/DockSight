@@ -151,8 +151,11 @@ actions. Models provide explanations and select from approved tools and widgets.
   Documentation and workflow changes require a changelog update but do not by themselves require a version bump.
 - Follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): use applicable `Added`, `Changed`, `Deprecated`, `Removed`,
   `Fixed`, and `Security` sections, omitting empty categories. Cover notable outcomes across commits rather than one
-  entry per commit. For merged versions, use linked `[version] - YYYY-MM-DD` headings dated by the merge into `master`,
-  unless a separate release date is recorded. Keep version links tied to the corresponding changes.
+  entry per commit. Use `## [version] - YYYY-MM-DD` as soon as the release section is added. Before committing further
+  changes for that release, set its date to the date of the commit being made.
+- Add the version's reference link at the bottom of `CHANGELOG.md` when adding the section. Compare the previous
+  release tag with the planned release tag. Write the link before the new tag exists so the changelog is ready for
+  automated publication after merge.
 
 ## Frontend
 
