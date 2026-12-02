@@ -4,6 +4,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Date new releases by the latest commit for that version. Version links show the corresponding changes.
 
+## [1.2.0] - 2026-12-03
+
+### Changed
+
+- Refresh backend and frontend runtime and development dependencies.
+
+### Security
+
+- Update ESLint's transitive `cross-spawn` dependency to address a Windows command injection advisory.
+
 ## [1.1.0] - 2026-12-02
 
 ### Added
@@ -434,6 +444,7 @@ Date new releases by the latest commit for that version. Version links show the 
 - Prepared actions are bound to the caller and exact target. Unknown mutation outcomes block conflicting actions.
   Runtime mutations are never retried automatically.
 
+[1.2.0]: https://github.com/Neizvestnyj/DockSight/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Neizvestnyj/DockSight/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Neizvestnyj/DockSight/compare/b7edadae82e4dbb6ee15c84ff77725599f5e7838...v1.0.0
 [0.9.2]: https://github.com/Neizvestnyj/DockSight/compare/e2f3e24f812b4476729d8667b8fc40c00e54184f...b7edadae82e4dbb6ee15c84ff77725599f5e7838
