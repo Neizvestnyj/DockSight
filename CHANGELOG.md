@@ -2,9 +2,9 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-Dates record merges into `master` unless a release date is set separately. Version links show the corresponding changes.
+Date new releases by the latest commit for that version. Version links show the corresponding changes.
 
-## 1.1.0
+## [1.1.0] - 2026-12-02
 
 ### Added
 
@@ -15,6 +15,10 @@ Dates record merges into `master` unless a release date is set separately. Versi
   Exact Gemini limit declarations take precedence over model metadata.
 - Use native context compaction for supported OpenAI and Anthropic models while retaining fresh evidence for final
   diagnoses and preserving context-change indicators across saved turn reads.
+
+### Changed
+
+- Prepare dated changelog headings and version comparison links before merge for automated release publication.
 
 ## [1.0.0] - 2026-11-25
 
@@ -430,6 +434,7 @@ Dates record merges into `master` unless a release date is set separately. Versi
 - Prepared actions are bound to the caller and exact target. Unknown mutation outcomes block conflicting actions.
   Runtime mutations are never retried automatically.
 
+[1.1.0]: https://github.com/Neizvestnyj/DockSight/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Neizvestnyj/DockSight/compare/b7edadae82e4dbb6ee15c84ff77725599f5e7838...v1.0.0
 [0.9.2]: https://github.com/Neizvestnyj/DockSight/compare/e2f3e24f812b4476729d8667b8fc40c00e54184f...b7edadae82e4dbb6ee15c84ff77725599f5e7838
 [0.9.1]: https://github.com/Neizvestnyj/DockSight/compare/0c0e44e43fa51d5bb73d4b795069efb753db44ab...e2f3e24f812b4476729d8667b8fc40c00e54184f
