@@ -3,22 +3,24 @@ import { CircleHelp } from 'lucide-react';
 import { useFloatingPanel } from './useFloatingPanel';
 import styles from './Hint.module.css';
 
-type Props = { children?: string; control?: ReactNode } & (
-  | { label: string; button?: never }
-  | { label?: never; button: { className: string; content: ReactNode; onClick: () => void } }
+type HintTrigger = { className?: string; content: ReactNode };
+type Props = { children?: ReactNode; control?: ReactNode } & (
+  | { label: string; icon?: HintTrigger; button?: never }
+  | { label?: never; icon?: never; button: HintTrigger & { onClick: () => void } }
 );
 
 /** Make optional guidance available to pointer, keyboard, and touch users without permanent page copy. */
-export function Hint({ label, children, control, button }: Props) {
+export function Hint({ label, children, control, button, icon }: Props) {
   const id = useId();
   const root = useRef<HTMLSpanElement>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [open, setOpen] = useState(false);
   const visible = open && Boolean(children);
+  const customTrigger = button ?? icon;
   const { anchor: trigger, panel } = useFloatingPanel<HTMLButtonElement, HTMLSpanElement>(
     visible,
     false,
-    button ? 'above' : 'below',
+    customTrigger ? 'above' : 'below',
   );
   useEffect(() => {
     if (!visible) return;
@@ -62,7 +64,7 @@ export function Hint({ label, children, control, button }: Props) {
       <button
         ref={trigger}
         type="button"
-        className={button?.className ?? styles['hint-trigger']}
+        className={customTrigger?.className ?? styles['hint-trigger']}
         aria-label={label}
         aria-disabled={button && Boolean(children)}
         aria-describedby={visible || (button && children) ? id : undefined}
@@ -70,7 +72,7 @@ export function Hint({ label, children, control, button }: Props) {
         onBlur={children ? () => setOpen(false) : undefined}
         onClick={children ? show : button?.onClick}
       >
-        {button ? button.content : <CircleHelp size={14} aria-hidden="true" />}
+        {customTrigger ? customTrigger.content : <CircleHelp size={14} aria-hidden="true" />}
       </button>
     );
   }
@@ -91,7 +93,7 @@ export function Hint({ label, children, control, button }: Props) {
           id={id}
           role="tooltip"
           className={styles['hint-popup']}
-          data-action={button ? '' : undefined}
+          data-compact={customTrigger ? '' : undefined}
           popover="manual"
         >
           {children}

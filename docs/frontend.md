@@ -83,6 +83,13 @@ resubmitting it. Navigation or disconnect detaches observation without cancellin
 response is recovered through history reads. If recovery is unavailable, check history before submitting manually.
 After backend restart, abandoned turns are marked interrupted rather than resumed.
 
+The composer ring follows the accepted turn's model and latest context measurement. When idle, it uses the newest
+loaded measurement for the selected provider and model. Opening an earlier answer leaves the ring on the active turn.
+Hover, focus, or tap the ring to view token counts and the window limit. Estimates start with `≈`. A separate section
+shows changes to the model's context. History omitted from model input stays in the chat. The client announces live
+changes once per turn and sequence. Reopening a chat restores recorded details.
+Demo context counts are simulated. See [context usage](api.md#context-usage).
+
 ## Interface and evidence
 
 Saved cards, evidence, request IDs, and safe trace metadata are historical snapshots. Continuing collects fresh Docker

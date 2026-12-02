@@ -19,6 +19,7 @@ from docksight.adapters.outbound.persistence.turns import SQLiteTurnStore
 from docksight.application.diagnostics.trace import TraceStep
 from docksight.application.investigations.contracts import (
     ClarificationTurn,
+    ContextHistory,
     QuestionTurn,
     SavedTurn,
     StartTurn,
@@ -123,12 +124,12 @@ async def test_archive_keeps_all_turns_while_context_trims_whole_pairs(
         )
     assert (await archive.read("alice", identity)).turn_count == 12
     context = await turns.context("alice", identity)
-    assert len(context) == 20 and context[0].content == "Question 2"
+    assert not context.recap and len(context.pairs) == 10 and context.pairs[0].question == "Question 2"
     saved = (await turns.accept("alice", question(identity, 12, "x" * 8000), "f" * 64, "req", NOW)).snapshot
     await turns.finish(
         "alice", saved.id, TurnOutcome(expected_revision=0, state="completed", answer=answer("y" * 30000)), NOW
     )
-    assert await turns.context("alice", identity) == ()
+    assert await turns.context("alice", identity) == ContextHistory()
 
 
 async def test_clarification_inherits_question_and_accepts_one_child(
@@ -166,7 +167,7 @@ async def test_clarification_inherits_question_and_accepts_one_child(
     with pytest.raises(HistoryError) as conflict:
         await turns.accept("alice", another, "c" * 64, "req", NOW)
     assert conflict.value.code == "clarification_conflict"
-    assert await turns.context("alice", identity) == ()
+    assert await turns.context("alice", identity) == ContextHistory()
 
 
 async def test_restart_interrupts_running_turn_without_resuming(tmp_path: Path) -> None:
@@ -330,7 +331,7 @@ async def test_terminal_settlement_retains_ownership_across_repeated_stop_or_shu
         await second
         assert (await original("alice", saved.id)).state == "stopped"
         assert (await archive.read("alice", identity)).active_turn_id is None
-        assert await store.context("alice", identity) == ()
+        assert await store.context("alice", identity) == ContextHistory()
         assert source.calls == 1 and source.leases == 0
     finally:
         release.set()
@@ -364,7 +365,7 @@ async def test_reserved_snapshot_capacity_blocks_draft_growth_until_terminal_rel
         )
     assert oversized.value.code == "history_capacity"
     assert (await archive.read_turn("alice", saved.id)).state == "running"
-    assert await turns.context("alice", identity) == ()
+    assert await turns.context("alice", identity) == ContextHistory()
     await turns.finish("alice", saved.id, TurnOutcome(expected_revision=0, state="stopped"), NOW)
     assert (
         await archive.patch_workspace("alice", identity, WorkspacePatch(expected_revision=1, draft="x" * 1000), NOW)
@@ -500,7 +501,7 @@ async def test_killed_process_recovers_committed_diagnostics_without_model_resum
             saved = await SQLiteTurnStore(database).submission("alice", submission_id, "a" * 64)
             assert saved is not None and saved.state == "interrupted" and saved.finished_at is not None
             assert (await SQLiteInvestigations(database).read("alice", identity)).active_turn_id is None
-            assert await SQLiteTurnStore(database).context("alice", identity) == ()
+            assert await SQLiteTurnStore(database).context("alice", identity) == ContextHistory()
             if barrier == "progress":
                 assert saved.trace[0].state == "running" and saved.trace[0].finished_at is None
                 assert saved.trace[0].duration_ms is None

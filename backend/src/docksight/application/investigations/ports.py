@@ -8,6 +8,7 @@ from docksight.application.investigations.contracts import (
     AcceptedTurn,
     ActorWorkspace,
     ActorWorkspacePatch,
+    ContextHistory,
     DiagnosticCommand,
     InvestigationPage,
     InvestigationSearchPage,
@@ -21,7 +22,6 @@ from docksight.application.investigations.contracts import (
     WorkspacePatch,
 )
 from docksight.application.model_catalog import ModelSelection
-from docksight.application.ports.models import ModelMessage
 
 
 class InvestigationArchive(Protocol):
@@ -97,7 +97,7 @@ class TurnStore(Protocol):
         """Commit one terminal result, bounded context, and released reservations atomically."""
         ...
 
-    async def context(self, actor: str, investigation_id: str) -> tuple[ModelMessage, ...]:
+    async def context(self, actor: str, investigation_id: str) -> ContextHistory:
         """Read only retained plain successful-question and validated-summary pairs."""
         ...
 

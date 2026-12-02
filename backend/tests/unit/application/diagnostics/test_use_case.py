@@ -6,15 +6,238 @@ from uuid import uuid4
 
 import pytest
 
+from docksight.adapters.outbound.memory.actions import MemoryActions
+from docksight.application.actions import Actions
 from docksight.application.diagnostics.use_case import Diagnostics
-from docksight.application.investigations.contracts import DiagnosticCommand
-from docksight.application.ports.models import ModelMessage, ModelReply, ToolCall
+from docksight.application.events import TurnEvent
+from docksight.application.investigations.contracts import ContextHistory, ContextPair, DiagnosticCommand
+from docksight.application.ports import models
+from docksight.application.ports.models import ModelContext, ModelMessage, ModelReply, ToolCall
 from docksight.application.redaction import Redactor
+from docksight.application.views.assembler import ViewAssembler
 from docksight.application.views.schemas import ContainerTarget, GroupTarget
+from docksight.domain.diagnostics import JsonObject
 from docksight.domain.errors import DockSightError, ErrorKind
-from docksight.domain.runtime import ContainerSnapshot, LogBatch, StackSummary
+from docksight.domain.runtime import ContainerSnapshot, LogBatch, LogEntry, StackSummary
 from tests.diagnostics import diagnostic_stream
-from tests.fakes import DiscoveryRuntime, FakeRuntime, ScriptedModel
+from tests.fakes import DiscoveryRuntime, FakeAudit, FakeRuntime, ScriptedModel
+
+
+class SizedModel(ScriptedModel):
+    """Use deterministic input measurements to exercise budget orchestration."""
+
+    def __init__(self, replies: list[ModelReply], limit: int = 4300) -> None:
+        """Set an input limit that fits the recent question pairs and system instructions."""
+        super().__init__(replies)
+        self.limit = limit
+        self.assessments: list[tuple[ModelMessage, ...]] = []
+
+    async def assess(
+        self,
+        messages: Sequence[ModelMessage],
+        tools: Sequence[models.ToolSpec] = (),
+        schema: models.JsonObject | None = None,
+    ) -> models.InputAssessment:
+        """Record caller inputs and give visible content a fixed measured size."""
+        self.assessments.append(tuple(messages))
+        measured = sum(len(message.content) for message in messages) // 3
+        return models.InputAssessment(models.ModelLimits("input", self.limit), measured, self.limit, 512)
+
+
+def loaded_history(padding: int = 2800) -> tuple[ModelMessage, ...]:
+    """Build a bounded complete history whose oldest questions crowd the current request."""
+    return tuple(
+        message
+        for index in range(4)
+        for message in (
+            ModelMessage("user", f"Previous question {index}: " + "Observed process restarted. " * (padding // 28)),
+            ModelMessage("assistant", f"Previous answer {index}: Database status remained unknown."),
+        )
+    )
+
+
+@pytest.mark.parametrize("recap", ["Database access remained an open question.", "Repeating prior text. " * 1000])
+async def test_context_recap_is_private_and_falls_back_to_trimming_when_it_does_not_shrink(recap: str) -> None:
+    model = SizedModel([ModelReply(recap), ModelReply("Ready"), ModelReply(proposal())], limit=4900)
+    runtime = FakeRuntime()
+    events = [
+        event
+        async for event in diagnostic_stream(
+            Diagnostics(runtime, model, Redactor()),
+            "alice",
+            "local",
+            "Check worker now",
+            container_id=runtime.item.id,
+            context=loaded_history(),
+        )
+    ]
+    assert events[-1]["type"] == "turn.completed"
+    changes = [
+        event["budget"]["last_context_change"]
+        for event in events
+        if event["type"] == "context.budget" and event["budget"]["last_context_change"] is not None
+    ]
+    assert changes
+    assert changes[0]["kind"] == ("summarized" if len(recap) < 100 else "trimmed")
+    assert recap not in repr(events)
+    before = next(event["budget"] for event in events if event["type"] == "context.budget")
+    assert before["state"] == "compacting"
+    recap_step = next(
+        event["step"]
+        for event in events
+        if event["type"] == "trace.step" and event["step"]["operation"] == "summarize_context"
+    )
+    assert recap_step["response"] is None
+    assert "Check worker now" in model.requests[-1][0][-1].content
+    assert not any(row.role == "tool" for row in model.requests[0][0])
+
+
+class NoisyGroup(DiscoveryRuntime):
+    """Provide two log observations with distinct facts and bulky leading text."""
+
+    async def logs(self, host: str, container_id: str, lines: int, max_bytes: int) -> LogBatch:
+        """Keep both log sources available to authoritative cards."""
+        last = "Database connection refused" if container_id[0] == "1" else "SECOND_SOURCE_TIMED_OUT"
+        return LogBatch((LogEntry("OLDER_NOISE" * 220), LogEntry(last)))
+
+
+class ProjectionModel(SizedModel):
+    """Fit only calls where the tail remains and the omitted source cannot support a citation."""
+
+    async def assess(
+        self,
+        messages: Sequence[ModelMessage],
+        tools: Sequence[models.ToolSpec] = (),
+        schema: models.JsonObject | None = None,
+    ) -> models.InputAssessment:
+        """Treat a bulky repeated scope message as a context overrun."""
+        self.assessments.append(tuple(messages))
+        tool_text = "".join(row.content for row in messages if row.role == "tool")
+        too_large = "OLDER_NOISE" in tool_text or "SECOND_SOURCE_TIMED_OUT" in tool_text
+        return models.InputAssessment(models.ModelLimits("input", 9000), 18000 if too_large else 2500, 9000, 512)
+
+
+async def test_group_projection_keeps_log_tails_and_rejects_omitted_log_references() -> None:
+    suggestion = json.loads(proposal("e2"))
+    suggestion["evidence_ids"].append("e3")
+    suggestion["widgets"][0].update({"action": "restart", "action_reason": "Check the dependency before retrying"})
+    model = ProjectionModel([ModelReply("Ready"), ModelReply(proposal("e5")), ModelReply(json.dumps(suggestion))])
+    runtime = NoisyGroup()
+    actions = Actions(runtime, runtime, MemoryActions(), FakeAudit())
+    events = [
+        event
+        async for event in diagnostic_stream(
+            Diagnostics(runtime, model, Redactor(), ViewAssembler(actions.prepare)),
+            "alice",
+            "local",
+            "Check group failures",
+            group=GroupTarget(kind="compose", name="vintoria-infra"),
+        )
+    ]
+    assert events[-1]["type"] == "turn.completed"
+    assert any(event["type"] == "trace.step" and event["step"]["code"] == "invalid_evidence" for event in events)
+    _assert_projected_requests(model)
+    answer = next(event["answer"] for event in events if event["type"] == "answer.ready")
+    _assert_projected_answer(answer)
+    assert not runtime.mutations
+
+
+def _assert_projected_requests(model: ProjectionModel) -> None:
+    """Verify every generated request keeps only the relevant model-visible excerpt."""
+    for messages, _ in model.requests:
+        tool_text = next(row.content for row in messages if row.role == "tool")
+        assert "Database connection refused" in tool_text and "context_omitted" in tool_text
+        assert "OLDER_NOISE" not in tool_text and "SECOND_SOURCE_TIMED_OUT" not in tool_text
+
+
+def _assert_projected_answer(answer: JsonObject) -> None:
+    """Check the original evidence and exact prepared action survive model projection."""
+    assert "SECOND_SOURCE_TIMED_OUT" in repr(answer)
+    card = next(item for item in answer["widgets"] if item["widget_type"] == "container_status")
+    action = next(row for row in card["actions"] if row["id"] == card["recommendation"]["action_id"])
+    assert action["container_id"] == "1" * 64 and action["operation"] == "restart"
+
+
+class MaximumCallsModel(SizedModel):
+    """Trigger exactly one recap without constraining subsequent tool or repair calls."""
+
+    async def assess(
+        self,
+        messages: Sequence[ModelMessage],
+        tools: Sequence[models.ToolSpec] = (),
+        schema: models.JsonObject | None = None,
+    ) -> models.InputAssessment:
+        """Force the oldest conversation out of the first ordinary call."""
+        too_large = any(
+            row.content.startswith("Previous turns") and "Previous question 0" in row.content for row in messages
+        )
+        return models.InputAssessment(models.ModelLimits("input", 8192), 10000 if too_large else 1000, 8192, 512)
+
+
+def _maximum_tool_replies() -> list[ModelReply]:
+    """Exhaust a 100-tool budget on the last of 27 exploration calls."""
+    replies = [ModelReply("Prior container startup is unresolved.")]
+    for index in range(27):
+        calls = tuple(ToolCall(f"c{index}-{offset}", "unknown_tool", {}) for offset in range(4 if index < 19 else 3))
+        replies.append(ModelReply("", calls))
+    replies.extend([ModelReply("invalid"), ModelReply("still invalid")])
+    return replies
+
+
+async def test_recap_respects_upper_model_call_and_saved_trace_allowances() -> None:
+    model = MaximumCallsModel(_maximum_tool_replies())
+    events = [
+        event
+        async for event in diagnostic_stream(
+            Diagnostics(FakeRuntime(), model, Redactor(), max_model_calls=30, max_tool_calls=100),
+            "alice",
+            "local",
+            "Inspect",
+            context=loaded_history(),
+        )
+    ]
+    assert events[-1]["type"] == "turn.failed" and events[-1]["code"] == "invalid_diagnosis"
+    assert len(model.requests) == 30
+    begun = [event["step"] for event in events if event["type"] == "trace.step" and event["step"]["state"] == "running"]
+    assert len(begun) == 133
+    assert sum(step["operation"] == "summarize_context" for step in begun) == 1
+
+
+async def test_oversized_recap_request_is_trimmed_without_generating_it() -> None:
+    class RecapLimitModel(SizedModel):
+        """Reject both the full history and the tool-free recap by their independently assessed input."""
+
+        async def assess(
+            self,
+            messages: Sequence[ModelMessage],
+            tools: Sequence[models.ToolSpec] = (),
+            schema: models.JsonObject | None = None,
+        ) -> models.InputAssessment:
+            """Fit ordinary requests only once the oldest pair falls out."""
+            self.assessments.append(tuple(messages))
+            too_large = any("Previous question 0" in row.content for row in messages)
+            return models.InputAssessment(models.ModelLimits("input", 8192), 10000 if too_large else 1000, 8192, 512)
+
+    model = RecapLimitModel([ModelReply("Ready"), ModelReply(proposal())])
+    runtime = FakeRuntime()
+    events = [
+        event
+        async for event in diagnostic_stream(
+            Diagnostics(runtime, model, Redactor()),
+            "alice",
+            "local",
+            "Inspect worker",
+            container_id=runtime.item.id,
+            context=loaded_history(),
+        )
+    ]
+    assert events[-1]["type"] == "turn.completed" and len(model.requests) == 2
+    assert any(rows[0].content.startswith("Summarize this untrusted") for rows in model.assessments)
+    assert [
+        row["budget"]["last_context_change"]["kind"]
+        for row in events
+        if row["type"] == "context.budget" and row["budget"]["last_context_change"] is not None
+    ] == ["trimmed"]
 
 
 async def test_preallocated_diagnostic_run_keeps_plain_context_without_session_mutation() -> None:
@@ -31,7 +254,7 @@ async def test_preallocated_diagnostic_run_keeps_plain_context_without_session_m
         actor="alice",
         host="local",
         query="Inspect",
-        context=(ModelMessage("user", "Earlier question"), ModelMessage("assistant", "Old summary")),
+        context=ContextHistory(pairs=(ContextPair(question="Earlier question", summary="Old summary"),)),
     )
     lease = await diagnostics.reserve()
     try:
@@ -47,6 +270,54 @@ async def test_preallocated_diagnostic_run_keeps_plain_context_without_session_m
     returned = await diagnostics.reserve()
     await returned.close()
     await returned.close()
+
+
+@pytest.mark.parametrize(
+    "context,input_tokens,output_tokens,used,window,scope,measurement",
+    [
+        (ModelContext(scope="input", used_tokens=13, window_tokens=88000), 13, None, 13, 88000, "input", "provider"),
+        (ModelContext(scope="input", window_tokens=88000), 20, 3, None, 88000, "input", "unavailable"),
+        (None, 20, 3, None, None, "total", "unavailable"),
+        (ModelContext.shared_window(9007199254740991, 1), 9007199254740991, 1, None, None, "total", "unavailable"),
+    ],
+)
+async def test_budget_events_apply_each_replys_occupancy_scope(
+    context: ModelContext | None,
+    input_tokens: int,
+    output_tokens: int | None,
+    used: int | None,
+    window: int | None,
+    scope: str,
+    measurement: str,
+) -> None:
+    model = ScriptedModel(
+        [
+            ModelReply("Ready", input_tokens=input_tokens, output_tokens=output_tokens, context=context),
+            ModelReply('{"summary":"Current evidence","uncertain":true,"evidence_ids":[],"widgets":[]}'),
+        ]
+    )
+    diagnostics = Diagnostics(FakeRuntime(), model, Redactor())
+    events = [event async for event in diagnostic_stream(diagnostics, "alice", "local", "Inspect")]
+    budgets = [event["budget"] for event in events if event["type"] == "context.budget"]
+    assert len(budgets) == 2
+    assert budgets[0] == {
+        "used_tokens": used,
+        "window_tokens": window,
+        "scope": scope,
+        "measurement": measurement,
+        "state": "ready",
+        "last_context_change": None,
+    }
+    assert budgets[1]["used_tokens"] is None
+    assert budgets[1]["measurement"] == "unavailable"
+    trace = next(
+        event["step"]
+        for event in events
+        if event["type"] == "trace.step"
+        and event["step"]["operation"] == "collect_evidence"
+        and event["step"]["state"] == "succeeded"
+    )
+    assert (trace["input_tokens"], trace["output_tokens"]) == (input_tokens, output_tokens)
 
 
 async def test_preallocated_run_revalidates_removed_exact_target_without_model_or_fallback() -> None:
@@ -170,6 +441,113 @@ async def test_final_generation_repeats_the_current_question_without_its_credent
     assert events[-1]["type"] == "turn.completed"
     assert "Check container worker; token=[REDACTED]" in model.requests[-1][0][-1].content
     assert all("fixture-credential" not in message.content for messages, _ in model.requests for message in messages)
+
+
+def native_replies(compacted_phase: str, compacted: tuple[JsonObject, ...]) -> list[ModelReply]:
+    """Give compaction to exploration or either kind of first structured response."""
+    exploring = compacted if compacted_phase == "exploration" else ()
+    final = compacted if compacted_phase != "exploration" else ()
+    responses = [ModelReply("Discard this exploration draft", native=exploring, compaction=exploring)]
+    if final:
+        provisional = json.loads(proposal()) | {"summary": "Provisional compacted answer"}
+        content = json.dumps(provisional) if compacted_phase == "valid_final" else "Invalid final proposal"
+        responses.append(ModelReply(content, native=final, compaction=final))
+    responses.append(ModelReply(proposal()))
+    return responses
+
+
+@pytest.mark.parametrize("compacted_phase", ["exploration", "invalid_final", "valid_final"])
+async def test_native_compaction_survives_disposable_text_and_restores_fresh_facts(compacted_phase: str) -> None:
+    compacted: tuple[JsonObject, ...] = ({"type": "compaction", "encrypted_content": "opaque-sentinel"},)
+    model = ScriptedModel(native_replies(compacted_phase, compacted))
+    runtime = FakeRuntime()
+    with patch.object(model, "complete", wraps=model.complete) as complete:
+        events = [
+            event
+            async for event in diagnostic_stream(
+                Diagnostics(runtime, model, Redactor()),
+                "alice",
+                "local",
+                "Check the container",
+                container_id=runtime.item.id,
+            )
+        ]
+    assert events[-1]["type"] == "turn.completed"
+    answer = next(event["answer"] for event in events if event["type"] == "answer.ready")
+    assert answer["summary"] == json.loads(proposal())["summary"]
+    assert "Provisional compacted answer" not in repr(events)
+    messages, _ = model.requests[-1]
+    schema = complete.call_args.kwargs["schema"]
+    anchor = next(index for index, message in enumerate(messages) if message.native == compacted)
+    assert messages[0].role == "system"
+    assert not any("Discard this exploration draft" in message.content for message in messages)
+    assert schema is not None
+    assert schema["properties"]["evidence_ids"]["items"]["enum"] == ["e1", "e2"]
+    restored = " ".join(message.content for message in messages[anchor + 1 :])
+    assert '"evidence_id": "e1"' in restored and runtime.item.id in restored
+    assert_native_compaction_events(events)
+
+
+def assert_native_compaction_events(events: Sequence[TurnEvent]) -> None:
+    """Confirm one usable change without exposing the original block or an unobserved start."""
+    budgets = [event["budget"] for event in events if event["type"] == "context.budget"]
+    changes = [budget["last_context_change"] for budget in budgets if budget["last_context_change"]]
+    assert changes == [{"sequence": 1, "kind": "provider_compacted", "before_tokens": None, "after_tokens": None}]
+    assert "opaque-sentinel" not in repr(events)
+    assert {budget["state"] for budget in budgets} == {"ready"}
+
+
+async def test_repeated_final_compaction_cannot_publish_a_provisional_answer() -> None:
+    compacted: tuple[JsonObject, ...] = ({"type": "compaction", "encrypted_content": "opaque-sentinel"},)
+    reply = ModelReply(proposal(), native=compacted, compaction=compacted)
+    model = ScriptedModel([ModelReply("Ready"), reply, reply])
+    runtime = FakeRuntime()
+    events = [
+        event
+        async for event in diagnostic_stream(
+            Diagnostics(runtime, model, Redactor()), "alice", "local", "Inspect", container_id=runtime.item.id
+        )
+    ]
+    assert len(model.requests) == 3
+    assert not any(event["type"] == "answer.ready" for event in events)
+    assert events[-1]["type"] == "turn.failed" and events[-1]["code"] == "invalid_diagnosis"
+
+
+async def test_compaction_keeps_restored_facts_in_place_as_more_tool_pairs_arrive() -> None:
+    runtime = FakeRuntime()
+    arguments = {"container_id": runtime.item.id}
+    stats = ToolCall("stats", "get_container_stats", arguments)
+    inspect = ToolCall("inspect", "inspect_container", arguments)
+    compacted: tuple[JsonObject, ...] = ({"type": "compaction", "content": "private-summary"},)
+    model = ScriptedModel(
+        [
+            ModelReply("", (stats,), native=compacted, compaction=compacted),
+            ModelReply("", (inspect,)),
+            ModelReply("Ready"),
+            ModelReply(proposal()),
+        ]
+    )
+    events = [
+        event
+        async for event in diagnostic_stream(
+            Diagnostics(runtime, model, Redactor(), max_model_calls=5),
+            "alice",
+            "local",
+            "Inspect",
+            container_id=runtime.item.id,
+        )
+    ]
+    assert events[-1]["type"] == "turn.completed"
+    first_followup, _ = model.requests[1]
+    second_followup, _ = model.requests[2]
+    assert second_followup[: len(first_followup)] == first_followup
+    anchor = next(index for index, message in enumerate(second_followup) if message.compacted)
+    assert second_followup[anchor].tool_calls == (stats,)
+    assert second_followup[anchor + 1].tool_call_id == stats.id
+    assert '"container_evidence_id": "e1"' in second_followup[anchor + 2].content
+    assert '"evidence_id": "e2"' in second_followup[anchor + 2].content
+    assert second_followup[-2].tool_calls == (inspect,)
+    assert second_followup[-1].tool_call_id == inspect.id
 
 
 @pytest.mark.parametrize("additional_read", [False, True])

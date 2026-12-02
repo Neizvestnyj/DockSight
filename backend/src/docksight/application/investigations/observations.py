@@ -3,7 +3,14 @@ from typing import Final
 from docksight.application.diagnostics.tools import tool_specs
 from docksight.application.diagnostics.trace import TraceStep
 from docksight.application.events import TurnEvent
-from docksight.application.investigations.contracts import SavedTurn, TurnError, TurnOutcome, TurnProgress, TurnUpdate
+from docksight.application.investigations.contracts import (
+    ContextBudget,
+    SavedTurn,
+    TurnError,
+    TurnOutcome,
+    TurnProgress,
+    TurnUpdate,
+)
 from docksight.application.investigations.errors import capacity
 from docksight.application.redaction import Redactor
 from docksight.application.views.schemas import DiagnosisResponse, TargetSelection
@@ -13,6 +20,7 @@ _OPERATIONS: Final = _TOOLS | {
     "collect_evidence",
     "final_response",
     "repair_response",
+    "summarize_context",
     "validate_diagnosis",
     "unapproved_tool",
 }
@@ -40,6 +48,14 @@ class TurnObservations:
             )
         elif event["type"] == "trace.step":
             return self._trace(event["step"], saved)
+        elif event["type"] == "context.budget":
+            return TurnUpdate(
+                expected_revision=saved.revision,
+                progress=saved.progress,
+                progress_truncated=saved.progress_truncated,
+                trace=saved.trace,
+                context_budget=ContextBudget.model_validate(event["budget"]),
+            )
         elif event["type"] in {"tool.started", "tool.completed"}:
             return self._progress(event, saved)
         return None

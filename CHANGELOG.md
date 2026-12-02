@@ -4,6 +4,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Dates record merges into `master` unless a release date is set separately. Version links show the corresponding changes.
 
+## 1.1.0
+
+### Added
+
+- Show live context usage in the composer with `≈` for estimates. Report compaction and history omitted from model
+  input separately from the token count.
+- Fit Ollama, Google Gemini, and configured compatible requests to their context limits. Retain a recap for
+  follow-ups, shorten oversized tool results for the model, and preserve the full investigation archive.
+  Exact Gemini limit declarations take precedence over model metadata.
+- Use native context compaction for supported OpenAI and Anthropic models while retaining fresh evidence for final
+  diagnoses and preserving context-change indicators across saved turn reads.
+
 ## [1.0.0] - 2026-11-25
 
 ### Added

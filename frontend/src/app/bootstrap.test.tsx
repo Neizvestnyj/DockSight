@@ -65,13 +65,13 @@ it('restores after a failed workspace read and switches to the next owned chat a
       case '/investigations?limit=10':
         return Response.json({ items: (deletions.length ? [next] : [first, next]).map(summary), next_cursor: null });
       case `/investigations/${removedId}`:
-        if (init?.method === 'DELETE') {
-          expect(new Headers(init.headers).get('X-CSRF-Token')).toBe(csrf);
-          deletions.push(removedId);
-          return new Response(null, { status: 204 });
-        }
+        expect(init?.method).toBe('DELETE');
+        expect(new Headers(init?.headers).get('X-CSRF-Token')).toBe(csrf);
+        deletions.push(removedId);
+        return new Response(null, { status: 204 });
+      case `/investigations/${removedId}?include_context_budget=true`:
         return Response.json(first);
-      case `/investigations/${nextId}`:
+      case `/investigations/${nextId}?include_context_budget=true`:
         return Response.json(next);
       default:
         throw new Error(`Unexpected route ${route}`);

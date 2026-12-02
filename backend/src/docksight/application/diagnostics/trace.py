@@ -1,5 +1,4 @@
 import json
-import re
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -9,7 +8,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 
 from docksight.application.events import TraceStepEvent, TurnEvent
 from docksight.application.ports.models import ModelReply
-from docksight.application.redaction import Redactor, secret_name
+from docksight.application.redaction import Redactor, secret_name, without_reasoning
 from docksight.application.views.schemas import CauseAssessment, DiagnosisProposal, WidgetProposal
 from docksight.domain.diagnostics import JsonObject, JsonValue
 from docksight.domain.errors import DockSightError
@@ -19,7 +18,6 @@ _PREVIEW_INPUT_BYTES: Final = 65536
 _SENSITIVE_HEADERS: Final = frozenset(
     {"auth", "authentication", "authorization", "proxy-authorization", "cookie", "set-cookie"}
 )
-_REASONING_BLOCK: Final = re.compile(r"<(think|thinking|analysis|reasoning)\b[^>]*>.*?(?:</\1\s*>|\Z)", re.I | re.S)
 
 
 class TraceIssue(BaseModel):
@@ -66,7 +64,7 @@ def schema_issues(error: ValidationError) -> list[TraceIssue]:
 def _redact_values(value: JsonValue, redactor: Redactor) -> JsonValue:
     """Redact string values before JSON escaping can obscure exact configured secrets."""
     if isinstance(value, str):
-        return redactor.text(_REASONING_BLOCK.sub("", value))
+        return redactor.text(without_reasoning(value))
     if isinstance(value, list):
         return [_redact_values(item, redactor) for item in value]
     if isinstance(value, dict):
@@ -144,13 +142,14 @@ class DiagnosticTrace:
         code: str | None = None,
         reply: ModelReply | None = None,
         preview: bool = False,
+        hide_response: bool = False,
         issues: list[TraceIssue] | None = None,
     ) -> TraceStepEvent:
         """Finish the active step with measured duration and optional sanitized model output."""
         if self.active is None:
             raise RuntimeError("A trace step must start before it finishes")
         response, clipped = (None, False)
-        if reply and self.active.kind == "model":
+        if reply and self.active.kind == "model" and not hide_response:
             response, clipped = (
                 _proposal_preview(reply, self.redactor) if preview else _exploration_preview(reply, self.redactor)
             )

@@ -1,5 +1,16 @@
 import type { Answer, DiagnosticTarget, TargetSelection, TraceStep } from '../../../shared/contracts/contracts';
-import type { SavedTurn } from '../../../shared/contracts/investigation-contracts';
+import type { ContextBudget, ContextChange, SavedTurn } from '../../../shared/contracts/investigation-contracts';
+import type { ModelSelection } from '../../../shared/contracts/model-contracts';
+
+export interface ContextReading {
+  model?: ModelSelection;
+  budget?: ContextBudget;
+}
+
+export interface ContextAnnouncement {
+  turnId: string;
+  change: ContextChange;
+}
 
 interface TurnTrace {
   provider: string | null;
@@ -30,4 +41,5 @@ export interface Turn {
   createdAt?: string;
   updatedAt?: string;
   attempts?: SavedTurn[];
+  simulatedContext?: ContextReading;
 }

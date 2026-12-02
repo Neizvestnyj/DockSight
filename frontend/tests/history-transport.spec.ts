@@ -186,14 +186,17 @@ test('blocks diagnosis from container facts while another chat on the same host 
 test('localizes host-busy conflicts and refreshes activity without resubmitting', async ({ page }) => {
   const api = await savedApi(page);
   let admissions = 0;
-  await page.route('**/api/v1/investigations/*/turns', (route) => {
-    admissions++;
-    api.chats[1]!.active_turn_id = randomUUID();
-    return route.fulfill({
-      status: 409,
-      json: { code: 'turn_busy', message: 'A diagnostic turn is already running on this host' },
-    });
-  });
+  await page.route(
+    (url) => /^\/api\/v1\/investigations\/[^/]+\/turns$/.test(url.pathname),
+    (route) => {
+      admissions++;
+      api.chats[1]!.active_turn_id = randomUUID();
+      return route.fulfill({
+        status: 409,
+        json: { code: 'turn_busy', message: 'A diagnostic turn is already running on this host' },
+      });
+    },
+  );
   await page.goto('/');
   const input = page.getByRole('textbox');
   await expect(input).toHaveValue('Acknowledged draft');

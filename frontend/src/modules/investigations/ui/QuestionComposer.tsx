@@ -5,6 +5,8 @@ import type { DiagnosticTarget, GroupTarget } from '../../../shared/contracts/co
 import { useLocale } from '../../../shared/i18n/locale';
 import type { MessageKey } from '../../../shared/i18n/messages';
 import { Hint } from '../../../shared/ui/Hint';
+import type { ContextAnnouncement, ContextReading } from '../model/turns';
+import { ContextBudgetIndicator } from './ContextBudgetIndicator';
 import styles from './QuestionComposer.module.css';
 
 /** Render the existing question controls while the investigation owns its draft and lifecycle. */
@@ -12,6 +14,9 @@ export function QuestionComposer({
   draft,
   setDraft,
   host,
+  context,
+  contextAnnouncements,
+  demo,
   blockedReason,
   running,
   hasTurn,
@@ -23,6 +28,9 @@ export function QuestionComposer({
   draft: string;
   setDraft: (value: string) => void;
   host: string;
+  context: ContextReading;
+  contextAnnouncements: readonly ContextAnnouncement[];
+  demo: boolean;
   blockedReason?: MessageKey;
   running: boolean;
   hasTurn: boolean;
@@ -52,7 +60,7 @@ export function QuestionComposer({
       <div className={styles['composer-heading']}>
         <MessageSquare size={18} aria-hidden="true" />
         <h2 id="composer-title">{t('Ask DockSight')}</h2>
-        <p>{t(running ? 'Following the evidence' : hasTurn ? 'Continue the investigation' : 'Read-only diagnosis')}</p>
+        <p>{t(composerStatus(context, running, hasTurn))}</p>
       </div>
       <div className={`${styles['composer-entry']} ${controlStyles['editable-frame']}`}>
         <label htmlFor="query" className={`sr-only ${sharedStyles['sr-only']}`}>
@@ -91,6 +99,7 @@ export function QuestionComposer({
                 ? `${draft.length.toLocaleString(locale)} / ${Number(4000).toLocaleString(locale)}`
                 : t('Ctrl / ⌘ + Enter to send')}
             </span>
+            <ContextBudgetIndicator reading={context} announcements={contextAnnouncements} demo={demo} />
             {running ? (
               <button type="button" className={`primary ${controlStyles['primary']}`} onClick={stop}>
                 <Square size={12} />
@@ -106,4 +115,11 @@ export function QuestionComposer({
       </div>
     </form>
   );
+}
+
+/** Describe the current composer state, giving confirmed compaction precedence. */
+function composerStatus(context: ContextReading, running: boolean, hasTurn: boolean): MessageKey {
+  if (context.budget?.state === 'compacting') return 'Compacting context…';
+  if (running) return 'Following the evidence';
+  return hasTurn ? 'Continue the investigation' : 'Read-only diagnosis';
 }

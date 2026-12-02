@@ -13,7 +13,7 @@ from docksight.application.diagnostics.scope import group_alternatives
 from docksight.application.ports.models import ToolCall, ToolSpec
 from docksight.application.ports.runtime import RuntimeReadPort
 from docksight.application.views.schemas import Contract, GroupSelection, GroupTarget, TargetSelection
-from docksight.domain.diagnostics import JsonObject, JsonValue
+from docksight.domain.diagnostics import EvidenceRef, JsonObject, JsonValue
 from docksight.domain.errors import DockSightError, ErrorKind
 from docksight.domain.runtime import ContainerSnapshot, StackSummary
 
@@ -37,6 +37,15 @@ class StackArgs(Contract):
     """Select Compose grouping or manager-only Swarm service reads."""
 
     kind: Literal["compose", "swarm"] = "compose"
+
+
+class LogReadError(DockSightError):
+    """Carry a retained inspect observation when its subsequent log read fails."""
+
+    def __init__(self, error: DockSightError, container: EvidenceRef) -> None:
+        """Preserve the runtime failure and identify the exact successfully observed container."""
+        super().__init__(error.code, error.message, error.kind)
+        self.container = container
 
 
 _TOOLS: Final[dict[str, tuple[type[Contract], str]]] = {
@@ -302,9 +311,14 @@ class DiagnosticTools:
             )
         except DockSightError as exc:
             update_host_log(self.context, snapshot, code=exc.code)
-            raise
+            raise LogReadError(exc, container) from exc
         update_host_log(self.context, snapshot, evidence_id=item.id)
-        return {"evidence_id": item.id, "container_evidence_id": container.id, "data": item.data}
+        return {
+            "evidence_id": item.id,
+            "container_evidence_id": container.id,
+            "container_data": container.data,
+            "data": item.data,
+        }
 
     async def _resource_id(self, value: str) -> str:
         """Accept full Docker IDs or discovered exact names, never arbitrary ID prefixes or evidence aliases."""

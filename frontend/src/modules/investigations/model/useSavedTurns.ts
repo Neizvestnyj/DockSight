@@ -9,7 +9,8 @@ import type {
   StartTurn,
   TurnPage,
 } from '../../../shared/contracts/investigation-contracts';
-import { projectSavedTurns } from './saved-turns';
+import { mergeSavedTurn, mergeTurnPage, projectSavedTurns, savedContextReading } from './saved-turns';
+import type { ContextAnnouncement } from './turns';
 import { available, delay } from './observation';
 
 export interface SavedContext {
@@ -29,6 +30,9 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
   const history = client.history;
   const detail = saved?.detail;
   const [snapshots, setSnapshots] = useState<TurnPage['items']>(detail?.turns.items ?? []);
+  const committed = useRef(snapshots);
+  const [activeTurnId, setActiveTurnId] = useState(detail?.active_turn_id ?? null);
+  const [contextAnnouncements, setContextAnnouncements] = useState<ContextAnnouncement[]>([]);
   const [nextCursor, setNextCursor] = useState(detail?.turns.next_cursor ?? null);
   const [error, setError] = useState('');
   const [errorSource, setErrorSource] = useState<'server' | 'client'>('client');
@@ -36,12 +40,13 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
   const [submitting, setSubmitting] = useState(false);
   const [olderLoading, setOlderLoading] = useState(false);
   const active = useRef<AbortController | null>(null);
+  const hydratedObserver = useRef<AbortController | null>(null);
   const generation = useRef(0);
   const latest = useRef(saved);
   useEffect(() => {
     latest.current = saved;
   }, [saved]);
-  const runningId = useRef(detail?.active_turn_id ?? null);
+  const runningId = useRef(activeTurnId);
   const observedId = useRef<string | null>(null);
   const submittingRef = useRef(false);
   const id = detail?.id;
@@ -52,48 +57,65 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
     return controller.signal.aborted || generation.current !== epoch;
   }
 
+  /** Keep revision checks synchronous across callbacks that can arrive before the next render. */
+  const commit = useCallback((next: TurnPage['items']) => {
+    committed.current = next;
+    setSnapshots(next);
+  }, []);
+
+  /** Keep Stop and the composer bound to the same accepted turn. */
+  const setOwner = useCallback((turnId: string | null) => {
+    runningId.current = turnId;
+    setActiveTurnId(turnId);
+  }, []);
+
+  /** Announce changes beyond the restored baseline or from an already hydrated observation. */
+  const announceChange = useCallback((previous: SavedTurn | undefined, current: SavedTurn) => {
+    const baseline = previous?.context_budget;
+    if (!active.current || runningId.current !== current.id) return;
+    if (hydratedObserver.current !== active.current && !baseline) return;
+    const change = current.context_budget?.last_context_change;
+    if (!change || change.sequence <= (baseline?.last_context_change?.sequence ?? 0)) return;
+    setContextAnnouncements((reported) => [
+      ...(reported[0]?.turnId === current.id ? reported : []),
+      { turnId: current.id, change },
+    ]);
+  }, []);
+
   useEffect(() => {
     const incoming = detail?.turns.items;
     if (!incoming) return;
     let attached = true;
     queueMicrotask(() => {
       if (!attached) return;
-      setSnapshots((previous) => {
-        const byId = new Map(previous.map((row) => [row.id, row]));
-        let changed = false;
-        for (const row of incoming) {
-          const old = byId.get(row.id);
-          if (
-            !old ||
-            (!('revision' in old) && 'revision' in row) ||
-            ('revision' in old && 'revision' in row && row.revision > old.revision)
-          ) {
-            byId.set(row.id, row);
-            changed = true;
-          }
-        }
-        return changed ? [...byId.values()] : previous;
-      });
+      const previous = committed.current;
+      const next = mergeTurnPage(previous, incoming);
+      const owner = savedTurnById(next, runningId.current);
+      if (owner) announceChange(savedTurnById(previous, owner.id), owner);
+      commit(next);
     });
     return () => {
       attached = false;
     };
-  }, [detail?.turns.items]);
+  }, [detail?.turns.items, announceChange, commit]);
 
   /** Reject another host/chat and stale revisions before exposing a committed snapshot. */
   const receive = useCallback(
-    (snapshot: SavedTurn) => {
-      if (snapshot.investigation_id !== id || snapshot.host !== host)
+    (snapshot: SavedTurn, expectedId: string) => {
+      if (snapshot.id !== expectedId || snapshot.investigation_id !== id || snapshot.host !== host)
         throw new Error('Turn response is outside the selected scope.');
-      if (snapshot.state === 'running') runningId.current = snapshot.id;
-      else if (runningId.current === snapshot.id) runningId.current = null;
-      setSnapshots((previous) => {
-        const existing = previous.find((row) => row.id === snapshot.id);
-        if (existing && 'revision' in existing && existing.revision >= snapshot.revision) return previous;
-        return existing ? previous.map((row) => (row.id === snapshot.id ? snapshot : row)) : [...previous, snapshot];
-      });
+      const previous = committed.current;
+      const existing = previous.find((row) => row.id === snapshot.id);
+      const saved = existing && 'state' in existing ? existing : undefined;
+      const current = mergeSavedTurn(saved, snapshot);
+      if (current !== existing) {
+        commit(existing ? previous.map((row) => (row === existing ? current : row)) : [...previous, current]);
+        announceChange(saved, current);
+      }
+      if (runningId.current === current.id && current.state !== 'running') setOwner(null);
+      return current;
     },
-    [host, id],
+    [host, id, announceChange, commit, setOwner],
   );
 
   /** Read and observe the same turn with bounded backoff while visible and online. */
@@ -106,17 +128,18 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
           await available(controller.signal);
           const current = await history.turn(turnId, controller.signal);
           if (detached(controller, epoch)) return;
-          receive(current);
+          const accepted = receive(current, turnId);
           setError('');
-          if (current.state !== 'running') {
+          if (accepted.state !== 'running') {
             latest.current?.changed();
             return;
           }
+          hydratedObserver.current = controller;
           setObserving(true);
           await history.observeTurn(
             turnId,
             (snapshot) => {
-              if (!detached(controller, epoch)) receive(snapshot);
+              if (!detached(controller, epoch)) receive(snapshot, turnId);
             },
             controller.signal,
           );
@@ -154,7 +177,9 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
     active.current = controller;
     const epoch = ++generation.current;
     const running = latest.current?.detail?.active_turn_id ?? null;
-    runningId.current = running;
+    queueMicrotask(() => {
+      if (!detached(controller, epoch)) setOwner(running);
+    });
     observedId.current = running;
     if (running) void observe(running, controller, epoch);
     return () => {
@@ -162,31 +187,32 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
       controller.abort();
       active.current?.abort();
     };
-  }, [history, id, host, saved?.enabled, observe]);
+  }, [history, id, host, saved?.enabled, observe, setOwner]);
 
   useEffect(() => {
     if (!history || !id || saved?.enabled === false || submitting) return;
-    if (!refreshedActiveId) {
-      const terminal = snapshots.find(
-        (row) => row.id === runningId.current && 'state' in row && row.state !== 'running',
-      );
-      if (terminal) {
-        runningId.current = null;
-        if (observedId.current === terminal.id) active.current?.abort();
-        observedId.current = null;
-      }
-      return;
+    const terminal = snapshots.find((row) => row.id === runningId.current && 'state' in row && row.state !== 'running');
+    if (terminal) {
+      if (observedId.current === terminal.id) active.current?.abort();
+      observedId.current = null;
+      queueMicrotask(() => {
+        if (runningId.current === terminal.id) setOwner(null);
+      });
     }
+    if (!refreshedActiveId) return;
     if (observedId.current === refreshedActiveId) return;
     const known = snapshots.find((row) => row.id === refreshedActiveId);
     if (known && 'state' in known && known.state !== 'running') return;
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;
-    runningId.current = refreshedActiveId;
     observedId.current = refreshedActiveId;
-    void observe(refreshedActiveId, controller, generation.current);
-  }, [history, id, saved?.enabled, submitting, refreshedActiveId, snapshots, observe]);
+    const epoch = generation.current;
+    queueMicrotask(() => {
+      if (!detached(controller, epoch)) setOwner(refreshedActiveId);
+    });
+    void observe(refreshedActiveId, controller, epoch);
+  }, [history, id, saved?.enabled, submitting, refreshedActiveId, snapshots, observe, setOwner]);
 
   /** Preserve conflict ownership and expose only the existing submission error. */
   function failSubmission(failure: unknown, saved: SavedContext) {
@@ -223,9 +249,13 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
       if (target?.kind === 'container') await client.container(host, target.id, controller.signal);
       let snapshot: SavedTurn;
       try {
-        snapshot = (
-          await history.startTurn(id, { ...input, expected_revision: saved.revision() } as StartTurn, controller.signal)
-        ).snapshot;
+        const receipt = await history.startTurn(
+          id,
+          { ...input, expected_revision: saved.revision() } as StartTurn,
+          controller.signal,
+        );
+        snapshot = receipt.snapshot;
+        if (receipt.created && !detached(controller, epoch)) hydratedObserver.current = controller;
       } catch (failure) {
         if (detached(controller, epoch)) return;
         if (failure instanceof ApiError) throw failure;
@@ -237,14 +267,15 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
         snapshot = receipt;
       }
       if (detached(controller, epoch)) return;
-      receive(snapshot);
+      const accepted = receive(snapshot, snapshot.id);
+      if (accepted.state === 'running') setOwner(accepted.id);
       saved.changed();
       await saved.refresh();
       if (generation.current !== epoch) return;
       if (preservedDraft) await saved.restoreDraft?.(preservedDraft);
-      if (snapshot.state === 'running' && observedId.current !== snapshot.id) {
-        observedId.current = snapshot.id;
-        void observe(snapshot.id, controller, epoch);
+      if (accepted.state === 'running' && observedId.current !== accepted.id) {
+        observedId.current = accepted.id;
+        void observe(accepted.id, controller, epoch);
       }
     } catch (failure) {
       if (generation.current !== epoch) return;
@@ -291,16 +322,19 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
   async function stop() {
     if (!history || !runningId.current) return;
     const target = runningId.current;
+    const controller = active.current;
     const epoch = generation.current;
     try {
       const result = await history.cancelTurn(target);
       if (generation.current === epoch) {
-        receive(result);
-        if (observedId.current === target) active.current?.abort();
+        const accepted = receive(result, target);
+        if (accepted.state !== 'running' && observedId.current === target && active.current === controller)
+          controller?.abort();
         saved?.changed();
       }
     } catch {
-      if (generation.current === epoch) setError('Could not stop the diagnosis. Check the saved turn.');
+      if (generation.current === epoch && active.current === controller && runningId.current === target)
+        setError('Could not stop the diagnosis. Check the saved turn.');
     }
   }
 
@@ -312,10 +346,7 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
     try {
       const page = await history.olderTurns(id, nextCursor, new AbortController().signal);
       if (generation.current !== epoch) return;
-      setSnapshots((previous) => [
-        ...page.items,
-        ...previous.filter((row) => !page.items.some((old) => old.id === row.id)),
-      ]);
+      commit(mergeTurnPage(committed.current, page.items, true));
       setNextCursor(page.next_cursor);
     } catch {
       if (generation.current === epoch) setError('Could not load older answers.');
@@ -330,14 +361,19 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
       (target, row) => ('target' in row ? (row.target ?? target) : target),
       undefined,
     ),
-    running: submitting || snapshots.some((row) => 'state' in row && row.state === 'running'),
+    running: submitting || activeTurnId !== null,
+    contextReading: (model?: ModelSelection) =>
+      submitting && !activeTurnId ? { model } : savedContextReading(snapshots, activeTurnId, model),
+    contextAnnouncements,
     run,
     chooseTarget,
     stop,
     clear: () => {
       active.current?.abort();
       generation.current++;
-      setSnapshots([]);
+      setOwner(null);
+      setContextAnnouncements([]);
+      commit([]);
     },
     example: (_answer: Answer, _query: string) => {
       void _answer;
@@ -350,4 +386,9 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
     nextCursor,
     olderLoading,
   };
+}
+
+/** Identify a supported snapshot by its exact accepted turn ID. */
+function savedTurnById(snapshots: TurnPage['items'], id: string | null): SavedTurn | undefined {
+  return snapshots.find((row): row is SavedTurn => row.id === id && 'state' in row);
 }

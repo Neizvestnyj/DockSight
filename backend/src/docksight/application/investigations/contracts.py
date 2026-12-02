@@ -1,10 +1,10 @@
 from typing import Annotated, Final, Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PrivateAttr, RootModel, TypeAdapter, model_validator
 
 from docksight.application.diagnostics.trace import TraceStep
 from docksight.application.model_catalog import ModelSelection
-from docksight.application.ports.models import ModelMessage
+from docksight.application.ports.models import ContextScope
 from docksight.application.views.schemas import ContainerTarget, DiagnosisResponse, GroupTarget, TargetSelection
 
 type Identifier = Annotated[str, Field(pattern=r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")]
@@ -12,6 +12,12 @@ type Label = Annotated[str, Field(min_length=1, max_length=128)]
 type Target = Annotated[GroupTarget | ContainerTarget, Field(discriminator="kind")]
 type TurnState = Literal["running", "completed", "awaiting_selection", "failed", "stopped", "interrupted"]
 SNAPSHOT_BYTES: Final = 2 * 1024 * 1024
+MAX_CONTEXT_TOKENS: Final = 9007199254740991
+MAX_CONTEXT_TEXT: Final = 32000
+MAX_RECAP_TEXT: Final = 4000
+
+type ContextTokens = Annotated[int, Field(strict=True, ge=0, le=MAX_CONTEXT_TOKENS)]
+type PositiveContextTokens = Annotated[int, Field(strict=True, ge=1, le=MAX_CONTEXT_TOKENS)]
 
 
 class FrozenContract(BaseModel):
@@ -133,6 +139,33 @@ class TurnProgress(FrozenContract):
     state: Literal["running", "succeeded", "failed"]
 
 
+class ContextChange(FrozenContract):
+    """Identify the last confirmed context change and any comparable input counts."""
+
+    sequence: Annotated[int, Field(strict=True, ge=1, le=MAX_CONTEXT_TOKENS)]
+    kind: Literal["summarized", "provider_compacted", "trimmed"]
+    before_tokens: ContextTokens | None = None
+    after_tokens: ContextTokens | None = None
+
+    @model_validator(mode="after")
+    def require_comparable_pair(self) -> Self:
+        """Require both counts when the producer supplies a comparable measurement."""
+        if (self.before_tokens is None) != (self.after_tokens is None):
+            raise ValueError("Context change counts must be supplied together")
+        return self
+
+
+class ContextBudget(FrozenContract):
+    """Expose only bounded context usage and safe state for the accepted model."""
+
+    used_tokens: ContextTokens | None = None
+    window_tokens: PositiveContextTokens | None = None
+    scope: ContextScope
+    measurement: Literal["provider", "estimate", "unavailable"]
+    state: Literal["ready", "compacting"] = "ready"
+    last_context_change: ContextChange | None = None
+
+
 class SavedTurn(FrozenContract):
     """Own the versioned public turn snapshot independently of database schema revisions."""
 
@@ -156,6 +189,7 @@ class SavedTurn(FrozenContract):
     progress: tuple[TurnProgress, ...] = Field(default=(), max_length=100)
     progress_truncated: bool = False
     trace: tuple[TraceStep, ...] = Field(default=(), max_length=133)
+    context_budget: ContextBudget | None = None
     answer: DiagnosisResponse | None = None
     selection: TargetSelection | None = None
     error: TurnError | None = None
@@ -228,6 +262,50 @@ class TurnUpdate(FrozenContract):
     progress: tuple[TurnProgress, ...] = Field(default=(), max_length=100)
     progress_truncated: bool = False
     trace: tuple[TraceStep, ...] = Field(default=(), max_length=133)
+    context_budget: ContextBudget | None = None
+
+
+class ContextPair(FrozenContract):
+    """Retain only a successful question and its plain answer summary."""
+
+    question: str = Field(min_length=1, max_length=8000)
+    summary: str = Field(min_length=1, max_length=MAX_CONTEXT_TEXT)
+
+
+class _LegacyMessage(FrozenContract):
+    """Recognize only the role and text keys stored by previous versions."""
+
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=MAX_CONTEXT_TEXT)
+
+
+class ContextHistory(FrozenContract):
+    """Keep a bounded recap and whole recent pairs independent of the visible archive."""
+
+    version: Literal[1] = 1
+    recap: str = Field(default="", max_length=MAX_RECAP_TEXT)
+    pairs: tuple[ContextPair, ...] = Field(default=(), max_length=10)
+
+    @model_validator(mode="before")
+    @classmethod
+    def legacy_pairs(cls, value: object) -> object:
+        """Read legacy arrays as complete ordered pairs with no provider replay fields."""
+        if not isinstance(value, (list, tuple)):
+            return value
+        messages = TypeAdapter(Annotated[tuple[_LegacyMessage, ...], Field(max_length=20)]).validate_python(value)
+        pairs: list[ContextPair] = []
+        for question, answer in zip(messages[::2], messages[1::2], strict=True):
+            if (question.role, answer.role) != ("user", "assistant"):
+                raise ValueError("Context must contain complete question and summary pairs")
+            pairs.append(ContextPair(question=question.content, summary=answer.content))
+        return {"pairs": pairs}
+
+    @model_validator(mode="after")
+    def bounded_text(self) -> Self:
+        """Cap the total text regardless of the retained pair count."""
+        if len(self.recap) + sum(len(pair.question) + len(pair.summary) for pair in self.pairs) > MAX_CONTEXT_TEXT:
+            raise ValueError("Context exceeds the supported text budget")
+        return self
 
 
 class TurnOutcome(FrozenContract):
@@ -238,6 +316,7 @@ class TurnOutcome(FrozenContract):
     answer: DiagnosisResponse | None = None
     selection: TargetSelection | None = None
     error: TurnError | None = None
+    context: ContextHistory | None = Field(default=None, exclude=True)
 
 
 class DiagnosticCommand(FrozenContract):
@@ -251,20 +330,14 @@ class DiagnosticCommand(FrozenContract):
     query: str = Field(min_length=1, max_length=8000)
     target: Target | None = None
     identity: ModelSelection | None = None
-    context: tuple[ModelMessage, ...] = Field(default=(), max_length=20)
+    context: ContextHistory = Field(default_factory=ContextHistory)
+    _retained_context: ContextHistory | None = PrivateAttr(default=None)
 
-    @model_validator(mode="after")
-    def plain_context(self) -> Self:
-        """Exclude provider replay data and cap reconstructed history text."""
-        if sum(len(message.content) for message in self.context) > 32000:
-            raise ValueError("Context exceeds the supported text budget")
-        if any(
-            message.native
-            or message.tool_calls
-            or message.tool_call_id
-            or message.tool_name
-            or message.role not in {"user", "assistant"}
-            for message in self.context
-        ):
-            raise ValueError("Context must contain plain question and summary messages")
-        return self
+    @property
+    def retained_context(self) -> ContextHistory | None:
+        """Return the working context privately to this turn's owner."""
+        return self._retained_context
+
+    def retain_context(self, context: ContextHistory) -> None:
+        """Hand the final working context back without transmitting it in turn events."""
+        self._retained_context = context

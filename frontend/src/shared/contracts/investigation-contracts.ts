@@ -12,7 +12,9 @@ import type { ChatSearchResult, SearchPage } from './search-contracts';
 const identifier = z.string().uuid();
 const label = z.string().min(1).max(128);
 const timestamp = z.iso.datetime({ offset: true });
-export const revisionSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const nonnegativeCount = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const positiveCount = nonnegativeCount.min(1);
+export const revisionSchema = nonnegativeCount;
 export const browserSessionSchema = z.strictObject({
   actor: label,
   expires_at: timestamp,
@@ -42,6 +44,22 @@ const summaryFields = {
 };
 export const investigationSummarySchema = z.strictObject(summaryFields);
 export const investigationViewSchema = z.strictObject({ ...summaryFields, workspace: investigationWorkspaceSchema });
+const contextChangeSchema = z
+  .strictObject({
+    sequence: positiveCount,
+    kind: z.enum(['summarized', 'provider_compacted', 'trimmed']),
+    before_tokens: nonnegativeCount.nullable(),
+    after_tokens: nonnegativeCount.nullable(),
+  })
+  .refine((change) => (change.before_tokens === null) === (change.after_tokens === null));
+const contextBudgetSchema = z.strictObject({
+  used_tokens: nonnegativeCount.nullable(),
+  window_tokens: positiveCount.nullable(),
+  scope: z.enum(['total', 'input']),
+  measurement: z.enum(['provider', 'estimate', 'unavailable']),
+  state: z.enum(['ready', 'compacting']),
+  last_context_change: contextChangeSchema.nullable(),
+});
 export const savedTurnSchema = z.strictObject({
   schema_version: z.literal(1),
   id: identifier,
@@ -66,6 +84,7 @@ export const savedTurnSchema = z.strictObject({
   answer: answerSchema.nullable(),
   selection: targetSelectionSchema.nullable(),
   error: z.strictObject({ code: z.string().min(1).max(64), message: z.string().min(1).max(512) }).nullable(),
+  context_budget: contextBudgetSchema.nullish(),
 });
 export const unsupportedTurnSchema = z.strictObject({ id: identifier, code: z.literal('history_unsupported') });
 const cursor = z.string().min(1).max(1024).nullable();
@@ -107,6 +126,8 @@ export type InvestigationView = z.infer<typeof investigationViewSchema>;
 export type InvestigationDetail = z.infer<typeof investigationDetailSchema>;
 export type InvestigationPage = z.infer<typeof investigationPageSchema>;
 export type SavedTurn = z.infer<typeof savedTurnSchema>;
+export type ContextBudget = z.infer<typeof contextBudgetSchema>;
+export type ContextChange = z.infer<typeof contextChangeSchema>;
 export type TurnPage = z.infer<typeof turnPageSchema>;
 export type StartTurn = z.infer<typeof startTurnSchema>;
 export type WorkspaceChanges = Partial<Omit<InvestigationWorkspace, 'revision'>>;

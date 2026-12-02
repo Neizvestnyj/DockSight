@@ -4,6 +4,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
@@ -107,12 +108,22 @@ def _wait_server(server: uvicorn.Server, thread: threading.Thread, url: str) -> 
 
 
 @contextmanager
-def live_api(lab: ComposeLab, model: str, model_url: str, origins: tuple[str, ...] = ()) -> Iterator[httpx.Client]:
+def live_api(
+    lab: ComposeLab,
+    model: str,
+    model_url: str,
+    origins: tuple[str, ...] = (),
+    *,
+    context_length: int = 16384,
+    max_output_tokens: int = 4096,
+    state_path: Path | None = None,
+) -> Iterator[httpx.Client]:
     """Serve the actual application on an ephemeral loopback port with fresh in-memory credentials."""
     runtime = FixtureRuntime(lab)
     token = secrets.token_urlsafe(32)
     settings = Settings(
-        state_backend="memory",
+        state_backend="sqlite" if state_path else "memory",
+        state_path=state_path or Path(".docksight/state.sqlite3"),
         _env_file=None,
         _env_prefix=f"E2E_{lab.owner}_",
         api_token=token,
@@ -123,6 +134,8 @@ def live_api(lab: ComposeLab, model: str, model_url: str, origins: tuple[str, ..
         hosts_file=None,
         env_allowlist=("APP_ENV",),
         model_timeout=90,
+        model_max_tokens=max_output_tokens,
+        ollama_context_length=context_length,
         turn_timeout=240,
         log_lines=lab.case.log_limits[0],
         log_bytes=lab.case.log_limits[1],

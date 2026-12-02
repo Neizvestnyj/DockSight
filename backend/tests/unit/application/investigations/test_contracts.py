@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from docksight.application.investigations.contracts import SavedTurn, StartTurn, WorkspacePatch
+from docksight.application.investigations.contracts import ContextChange, SavedTurn, StartTurn, WorkspacePatch
 
 
 def test_workspace_requires_revision_and_rejects_unknown_fields() -> None:
@@ -48,3 +48,17 @@ def test_snapshot_rejects_naive_dates_and_preview_retention() -> None:
         SavedTurn.model_validate({**data, "created_at": datetime(2026, 1, 1)})
     with pytest.raises(ValidationError):
         SavedTurn.model_validate({**data, "schema_version": 99})
+
+
+@pytest.mark.parametrize("before_tokens,after_tokens", [(0, None), (None, 0)])
+def test_context_changes_require_comparable_counts_as_a_pair(
+    before_tokens: int | None, after_tokens: int | None
+) -> None:
+    with pytest.raises(ValidationError, match="together"):
+        ContextChange(sequence=1, kind="trimmed", before_tokens=before_tokens, after_tokens=after_tokens)
+
+
+@pytest.mark.parametrize("tokens", [None, 0])
+def test_context_changes_accept_unknown_or_zero_count_pairs(tokens: int | None) -> None:
+    change = ContextChange(sequence=1, kind="trimmed", before_tokens=tokens, after_tokens=tokens)
+    assert (change.before_tokens, change.after_tokens) == (tokens, tokens)

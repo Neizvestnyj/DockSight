@@ -2,6 +2,8 @@ from typing import Final
 
 from pydantic import TypeAdapter
 
+from docksight.application.diagnostics.context_budget import output_limit
+from docksight.application.ports.models import ModelLimits
 from docksight.domain.diagnostics import JsonObject, JsonValue
 from docksight.domain.errors import DockSightError, ErrorKind
 
@@ -22,6 +24,20 @@ _UNSUPPORTED: Final = {
 def parse_object(value: object) -> JsonObject:
     """Decode a JSON object and reject non-object response values."""
     return _OBJECT.validate_json(value) if isinstance(value, (str, bytes)) else _OBJECT.validate_python(value)
+
+
+def cloud_output_limit(limits: ModelLimits, maximum: int) -> int:
+    """Fit output against both the shared context window and a separate provider cap."""
+    return output_limit(limits, min(maximum, limits.output_tokens or maximum))
+
+
+def native_threshold(limits: ModelLimits, output: int, minimum: int, preferred: int) -> int | None:
+    """Keep the native trigger below the budgeted boundary even after input estimation margin."""
+    if limits.window_tokens is None:
+        return None
+    usable = limits.window_tokens - (output if limits.scope == "total" else 0)
+    threshold = min(preferred, usable - max(4096, usable // 4))
+    return threshold if threshold >= minimum else None
 
 
 def provider_error(status: int) -> DockSightError:

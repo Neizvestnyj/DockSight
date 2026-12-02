@@ -5,7 +5,7 @@ import type { Answer, DiagnosticTarget, TurnEvent } from '../../../shared/contra
 import type { Transport } from '../../../shared/contracts/transport';
 import type { ModelSelection } from '../../../shared/contracts/model-contracts';
 import { useSavedTurns, type SavedContext } from './useSavedTurns';
-import type { Turn } from './turns';
+import type { ContextReading, Turn } from './turns';
 
 interface DemoWorkspace {
   draft: string;
@@ -36,6 +36,7 @@ export function useInvestigation(
         ...transient,
         error: '',
         errorSource: 'client' as const,
+        contextAnnouncements: [],
         observing: false,
         older: async () => {},
         nextCursor: null,
@@ -227,6 +228,12 @@ function useTransientInvestigation(client: Transport, host: string, initial?: An
           if (generation.current === current) receive(id, event);
         },
         controller.signal,
+        (model, budget) => {
+          if (generation.current === current)
+            setTurns((previous) =>
+              previous.map((turn) => (turn.id === id ? { ...turn, simulatedContext: { model, budget } } : turn)),
+            );
+        },
       );
     } catch (error) {
       if (generation.current !== current) return;
@@ -242,6 +249,17 @@ function useTransientInvestigation(client: Transport, host: string, initial?: An
     turns,
     lastTarget: turns.filter((turn) => turn.target).at(-1)?.target,
     running,
+    /** Retain simulated measurements with their attempted model while the tab stays open. */
+    contextReading: (model?: ModelSelection): ContextReading => {
+      if (running) return turns.find((turn) => turn.state === 'running')?.simulatedContext ?? {};
+      const match = turns
+        .filter(({ simulatedContext }) => {
+          const actual = simulatedContext?.model;
+          return actual && (!model || (actual.provider === model.provider && actual.model === model.model));
+        })
+        .at(-1);
+      return match?.simulatedContext ?? { model };
+    },
     run,
     chooseTarget,
     stop,

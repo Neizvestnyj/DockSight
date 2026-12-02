@@ -8,6 +8,27 @@ from docksight.application.ports.models import ModelMessage, ToolSpec
 from docksight.domain.errors import DockSightError, ErrorKind
 
 
+async def test_assessment_measures_schema_message_and_generation_reserves_at_most_half_the_window() -> None:
+    payloads: list[dict] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        """Capture the provider payload for comparison with preflight."""
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={"message": {"content": "Done"}})
+
+    schema = {"type": "object", "description": "Evidence note " * 100}
+    messages = [ModelMessage("user", "Inspect worker")]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply), base_url="http://ollama") as client:
+        model = OllamaModel(client, "test", max_tokens=4096, context_length=4096)
+        base = await model.assess(messages)
+        final = await model.assess(messages, schema=schema)
+        await model.complete(messages, schema=schema)
+    assert payloads[0]["options"]["num_predict"] == final.output_limit == 2048
+    assert final.input_limit == 2048
+    assert final.input_tokens > base.input_tokens + 400
+    assert schema["description"] in payloads[0]["messages"][-1]["content"]
+
+
 async def test_structured_output_schema_descriptions_reach_the_model_without_mutating_history() -> None:
     payloads: list[dict] = []
 
@@ -63,17 +84,19 @@ async def test_ollama_parses_tools_and_sends_native_schema() -> None:
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(reply), base_url="http://ollama") as client:
-        model = OllamaModel(client, "test-model")
+        model = OllamaModel(client, "test-model", context_length=24576)
         tool = ToolSpec("inspect_container", "Inspect", {"type": "object", "properties": {}})
         result = await model.complete([ModelMessage("user", "Inspect worker")], [tool])
         assert result.tool_calls[0].arguments == {"container_id": "abc"}
         assert result.input_tokens == 8
+        assert result.context is not None
+        assert (result.context.scope, result.context.used_tokens, result.context.window_tokens) == ("total", 11, 24576)
         assert requests[0]["stream"] is False
         assert requests[0]["think"] is False
-        assert requests[0]["options"].get("num_ctx") == 16384
+        assert requests[0]["options"].get("num_ctx") == 24576
         await model.complete([ModelMessage("user", "Respond")], schema={"type": "object"})
         assert requests[1]["format"] == {"type": "object"}
-        assert requests[1]["options"].get("num_ctx") == 16384
+        assert requests[1]["options"].get("num_ctx") == 24576
 
 
 @pytest.mark.parametrize(

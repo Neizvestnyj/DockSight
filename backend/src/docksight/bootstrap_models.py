@@ -6,13 +6,13 @@ from typing import TYPE_CHECKING, Final, Literal
 
 from docksight.adapters.outbound.models.anthropic import AnthropicModel
 from docksight.adapters.outbound.models.catalog import ModelCatalog
-from docksight.adapters.outbound.models.compatible import CompatibleModel
+from docksight.adapters.outbound.models.compatible import GEMINI_OPENAI_BASE_URL, CompatibleModel
 from docksight.adapters.outbound.models.ollama import OllamaModel
 from docksight.adapters.outbound.models.openai import OpenAIModel
 from docksight.adapters.outbound.models.status import ModelAvailability
 from docksight.application.model_catalog import CatalogCache, ModelSelection, ProvidersView, ProviderView
 from docksight.application.model_choices import ModelChoices
-from docksight.application.ports.models import ModelPort
+from docksight.application.ports.models import ModelLimits, ModelPort
 from docksight.application.ports.status import ModelStatusPort
 from docksight.domain.errors import DockSightError, ErrorKind
 
@@ -35,8 +35,16 @@ BASES: Final = {
     "ollama": "http://127.0.0.1:11434",
     "openai": "https://api.openai.com/v1/",
     "anthropic": "https://api.anthropic.com/",
-    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/",
+    "gemini": GEMINI_OPENAI_BASE_URL,
 }
+
+
+def configured_limits(settings: Settings, endpoint: str) -> dict[str, ModelLimits]:
+    """Read only context declarations for the generation client's effective endpoint."""
+    return {
+        model: ModelLimits(limit.scope, limit.window_tokens, limit.output_tokens)
+        for model, limit in settings.model_context_limits.get(endpoint.rstrip("/"), {}).items()
+    }
 
 
 class _Connection:

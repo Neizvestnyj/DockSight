@@ -16,6 +16,7 @@ Names below omit the `DOCKSIGHT_` prefix. Array values use JSON, for example `DO
 | `MODEL_BASE_URL` / `MODEL_API_KEY`   | Provider default / unset   | Model endpoint and credentials                                            |
 | `MODEL_STRUCTURED_OUTPUT`            | `native`                   | Compatible and Gemini providers also support `tool`                       |
 | `OLLAMA_CONTEXT_LENGTH`              | `16384` tokens             | Native Ollama context for prompts, tools, and replies                     |
+| `MODEL_CONTEXT_LIMITS`               | `{}`                       | Explicit context limits by endpoint and model                             |
 | `HOSTS_FILE`                         | Unset                      | [Docker host configuration](../examples/hosts.yaml)                       |
 | `ENV_ALLOWLIST` / `CORS_ORIGINS`     | `[]` / `[]`                | Environment fields and allowed browser origins                            |
 | `MAX_MODEL_CALLS` / `MAX_TOOL_CALLS` | `6` / `12`                 | Per-turn budgets, including finalization and repair                       |
@@ -145,8 +146,29 @@ environment:
 
 Keep `DOCKSIGHT_API_TOKEN` as the separate credential used by the browser to authenticate to DockSight.
 
-Native Ollama requests set an explicit context window. A small server default can truncate the query and tool results.
-Increase `DOCKSIGHT_OLLAMA_CONTEXT_LENGTH` for larger inventories or logs. Larger contexts need more memory.
+Ollama preflight uses `DOCKSIGHT_OLLAMA_CONTEXT_LENGTH` and reserves up to half that window for output.
+`DOCKSIGHT_MODEL_MAX_TOKENS` caps output. Larger windows need more memory.
+
+DockSight uses an explicit endpoint-and-model declaration before consulting Gemini metadata. Without a declaration,
+the official Google endpoint supplies separate input and output ceilings and DockSight caches them for the selected
+model. [Gemini model metadata](https://aistudio.google.com/api-reference/models)
+
+Supported models on the official OpenAI Responses and Anthropic Messages endpoints use automatic compaction when the
+configured trigger leaves room for the next request and its output. OpenAI uses a threshold up to 200,000 tokens.
+Anthropic uses the `compact-2026-01-12` beta with an input threshold between 50,000 and 150,000 tokens.
+Anthropic models with preserved thinking that can reject rewritten prefixes use DockSight's managed budget. Diagnosis
+phases change the tools available to the model. DockSight also applies its budget to other known windows where native
+compaction is unavailable. See [Anthropic's prefix checks](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks).
+
+Set `DOCKSIGHT_MODEL_CONTEXT_LIMITS` to a JSON object keyed by the OpenAI, Anthropic, Gemini, or compatible generation
+base URL and exact model ID.
+Set `scope` to `input` for a separate input limit. In that scope, `output_tokens` can set an independent ceiling.
+Set `scope` to `total` for a shared window, which uses the same reservation rule as Ollama. If neither the provider
+adapter nor the configuration supplies a limit, the usual history and tool bounds apply and the window is unknown.
+
+```dotenv
+DOCKSIGHT_MODEL_CONTEXT_LIMITS={"http://127.0.0.1:8080/v1/":{"local-model":{"scope":"input","window_tokens":16384,"output_tokens":2048}}}
+```
 
 The UI system-status panel checks Docker availability and provider/model metadata. It does not verify generation,
 tool calling, or structured output. Those require a diagnostic request. Public health endpoints check process liveness

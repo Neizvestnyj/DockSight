@@ -470,7 +470,7 @@ async def test_completion_and_stop_share_one_terminal_winner() -> None:
         final = await runner.investigations.archive.read_turn("alice", saved.id)
         assert final.state in {"completed", "stopped"} and stopped == final and snapshots[-1] == final
         context = await runner.turns.context("alice", saved.investigation_id)
-        assert len(context) == (2 if final.state == "completed" else 0)
+        assert len(context.pairs) == (1 if final.state == "completed" else 0)
         assert source.calls == 1
     finally:
         await runner.close()

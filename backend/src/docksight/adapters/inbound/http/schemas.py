@@ -4,8 +4,10 @@ from uuid import UUID
 from pydantic import AwareDatetime, Field, RootModel, StrictBool, model_validator
 
 from docksight.application.investigations.contracts import (
+    AcceptedTurn,
     ActorWorkspacePatch,
     InvestigationView,
+    SavedTurn,
     StartTurn,
     Target,
     TurnPage,
@@ -87,6 +89,22 @@ class InvestigationDetail(InvestigationView):
     """Combine metadata and workspace with the newest display page."""
 
     turns: TurnPage
+
+
+def project_snapshot(
+    payload: SavedTurn | AcceptedTurn | TurnPage | InvestigationDetail, include_context_budget: bool
+) -> dict[str, object]:
+    """Keep the same optional snapshot field across JSON envelopes and SSE frames."""
+    if include_context_budget:
+        return payload.model_dump(mode="json")
+    budget = {"context_budget"}
+    if isinstance(payload, InvestigationDetail):
+        return payload.model_dump(mode="json", exclude={"turns": {"items": {"__all__": budget}}})
+    if isinstance(payload, TurnPage):
+        return payload.model_dump(mode="json", exclude={"items": {"__all__": budget}})
+    if isinstance(payload, AcceptedTurn):
+        return payload.model_dump(mode="json", exclude={"snapshot": budget})
+    return payload.model_dump(mode="json", exclude=budget)
 
 
 class InvestigationWorkspaceInput(WorkspacePatch):

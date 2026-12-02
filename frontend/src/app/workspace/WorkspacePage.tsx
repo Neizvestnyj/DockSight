@@ -779,6 +779,7 @@ export function WorkspacePage({
             draft={draft}
             setDraft={setDraft}
             host={host}
+            selectedModel={effectiveModel}
             blockedReason={continuationReason}
             group={groupScope.group ? { kind: groupScope.group.kind, name: groupScope.group.name } : undefined}
             target={!demo ? (scopeTarget ?? undefined) : undefined}

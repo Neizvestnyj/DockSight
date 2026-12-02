@@ -16,7 +16,7 @@
   line-height: 1.6;
   overflow: auto;
 }
-.hint-popup[data-action] {
+.hint-popup[data-compact] {
   width: max-content;
 }
 .hint {

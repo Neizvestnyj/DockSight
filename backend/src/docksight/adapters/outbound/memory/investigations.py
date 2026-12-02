@@ -1,4 +1,3 @@
-import json
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -13,6 +12,7 @@ from docksight.adapters.outbound.persistence.codec import (
 from docksight.application.investigations.contracts import (
     ActorWorkspace,
     ActorWorkspacePatch,
+    ContextHistory,
     InvestigationPage,
     InvestigationQuestionMatch,
     InvestigationSearchHit,
@@ -29,8 +29,12 @@ from docksight.application.investigations.contracts import (
 )
 from docksight.application.investigations.errors import HistoryError, capacity, not_found
 from docksight.application.investigations.search import question_match
-from docksight.application.ports.models import ModelMessage
 from docksight.domain.errors import ErrorKind
+
+
+def _history_bytes(context: ContextHistory | None) -> int:
+    """Mirror the SQLite empty sentinel until a successful turn writes version-one context."""
+    return len(context.model_dump_json().encode()) if context is not None else len(b"[]")
 
 
 @dataclass(frozen=True)
@@ -51,7 +55,7 @@ class MemoryHistory:
     turns: dict[str, MemoryTurn] = field(default_factory=dict[str, MemoryTurn])
     workspaces: dict[str, ActorWorkspace] = field(default_factory=dict[str, ActorWorkspace])
     owners: dict[str, str] = field(default_factory=dict[str, str])
-    contexts: dict[str, tuple[ModelMessage, ...]] = field(default_factory=dict[str, tuple[ModelMessage, ...]])
+    contexts: dict[str, ContextHistory] = field(default_factory=dict[str, ContextHistory])
     receipts: dict[tuple[str, str], tuple[str, str, bool]] = field(
         default_factory=dict[tuple[str, str], tuple[str, str, bool]]
     )
@@ -220,15 +224,14 @@ class MemoryInvestigations:
         workspace: InvestigationWorkspace,
         *,
         turns: dict[str, MemoryTurn] | None = None,
-        context: tuple[ModelMessage, ...] | None = None,
+        context: ContextHistory | None = None,
         reserved: int | None = None,
     ) -> None:
         """Check existing content and seeded context before creating or replacing a workspace."""
+        histories = self.history.contexts if context is None else self.history.contexts | {identity: context}
         sizes = {
             key: len(view.workspace.model_dump_json().encode())
-            + self._context_bytes(
-                context if key == identity and context is not None else self.history.contexts.get(key, ())
-            )
+            + _history_bytes(histories.get(key))
             + (reserved if key == identity and reserved is not None else self.history.reserved.get(key, 0))
             + sum(len(row.snapshot.encode()) for row in (turns or self._turns).values() if row.investigation_id == key)
             for key, view in self._investigations.items()
@@ -236,22 +239,12 @@ class MemoryInvestigations:
         }
         previous = self._investigations.get(identity)
         if previous is None:
-            sizes[identity] = len(b"[]")
+            sizes[identity] = _history_bytes(None)
         else:
             sizes[identity] -= len(previous.workspace.model_dump_json().encode())
         sizes[identity] += len(workspace.model_dump_json().encode())
         if sizes[identity] > self.limits.investigation_bytes or sum(sizes.values()) > self.limits.actor_bytes:
             raise capacity()
-
-    def _context_bytes(self, messages: tuple[ModelMessage, ...]) -> int:
-        """Count the same UTF-8 plain-message representation retained by persistent context storage."""
-        return len(
-            json.dumps(
-                [{"role": row.role, "content": row.content} for row in messages],
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ).encode()
-        )
 
     async def workspace(self, actor: str) -> ActorWorkspace:
         """Return independent detached actor preferences or the revision-zero default."""

@@ -217,8 +217,38 @@ Errors bound code to 64 and message to 512 characters. Storage failures return 5
 Capacity returns `history_capacity` before an oversized answer can be published.
 See [storage limits](configuration.md#process-state-and-recovery).
 
-The display archive is independent of model context. Only successful question/validated-summary pairs enter the next
-turn's plain context, bounded to ten whole pairs and 32,000 characters. Every new turn collects fresh runtime evidence.
+### Context usage
+
+Pass `include_context_budget=true` when reading an investigation or its turn pages, submitting a turn, reading or
+cancelling a turn, or observing `/turns/{id}/events`. Each saved turn in the response includes `context_budget`.
+The field is `null` until usage is recorded and is omitted when the flag is absent or false. Idempotent submissions
+return the current saved measurement. The legacy `/chat/turns` stream keeps its existing event shapes.
+
+| Field                 | Meaning                                                                        |
+| --------------------- | ------------------------------------------------------------------------------ |
+| `used_tokens`         | Latest request's measured or estimated usage. Can be zero or `null`.           |
+| `window_tokens`       | Verified limit for the same scope, or `null` when unknown.                      |
+| `scope`               | `total` for a shared input and output window, or `input` for a separate limit.  |
+| `measurement`         | `provider`, `estimate`, or `unavailable`.                                      |
+| `state`               | `ready` or `compacting`. Terminal snapshots always return `ready`.              |
+| `last_context_change` | Last completed context change, or `null`.                                       |
+
+Each context change has a rising turn-local `sequence` and a `kind` of `summarized`, `provider_compacted`, or
+`trimmed`. Its `before_tokens` and `after_tokens` are both present for comparable counts or both `null`.
+Trace and progress updates preserve the latest usage and context change. A newer measurement can replace the usage
+while retaining the change marker. A terminal read restores the budget after disconnection without opening SSE.
+
+Ollama reports processed input and output against its configured window. Its preflight estimate includes submitted
+input and reserved output. Google Gemini reports processed input against the metadata limit when no limit is declared.
+Configured endpoints use their declared shared window or input scope. With no declared or known limit, preflight can
+show an estimate with `window_tokens: null`. Native compaction reports `provider_compacted` when the provider returns
+a usable replay block. Anthropic reports post-compaction occupancy from its last message iteration, including cache
+reads and writes. OpenAI leaves occupancy unavailable for the compaction response when usage does not identify the
+remaining window. Completed local reductions contain estimates. Provider reductions omit non-comparable counts.
+
+The display archive is independent of model context. A successful turn can save a redacted recap and up to ten whole
+question and validated-summary pairs. The total context holds at most 32,000 characters. Failure or Stop keeps the
+prior context. Every new turn collects fresh runtime evidence.
 
 ### Snapshot observation
 
@@ -364,11 +394,17 @@ Within a turn, a repeated successful read with the same validated arguments and 
 `{"already_collected":true,"evidence_ids":["e1"]}` instead of repeating the payload or calling Docker again.
 Exact observed container names and full IDs share that read. Failed reads are not reused, and a narrowed scope cannot
 reuse a wider result. A batch containing only reused reads ends exploration. Tool-call/result pairs remain intact.
-Read reuse limits repeated context but does not cap total model tokens. New turns collect new observations.
-Actions revalidate Docker before execution.
+For known limits, the server measures the encoded input before exploration, finalization, repair, and recap generation.
+One tool-free recap can use an exploration slot. Finalization and repair keep their slots. If a recap cannot fit or
+does not shrink the input, the server trims older context. It preserves complete recent pairs where possible.
 
-Final and repair JSON schemas constrain every `evidence_ids` array to IDs collected in the current turn. A compact
-current-turn catalog identifies their observation kind and exact container. Quoted log messages are not reference IDs.
+The server may shorten model-facing tool results with omission markers. Final and repair JSON schemas constrain
+`evidence_ids` to fresh facts present in each model request. A compact catalog identifies their observation kind and
+exact container. The server validates proposals against those IDs and assembles cards from the original observations.
+When continuing a native compaction, the server restores the necessary fresh observations and current instructions.
+If compaction occurs during final generation, the server uses the remaining repair slot to regenerate the answer
+with those restored facts. A second compacted final reply fails the diagnosis.
+Actions revalidate Docker before execution.
 Available widget types depend on collected data:
 
 - `compose_stack`: group evidence.
@@ -442,8 +478,9 @@ HTTP 400/422 rejections use `model_not_supported` for request or capability mism
 streaming starts. Provider response bodies are never included. The client provides guidance for these two diagnostic
 codes and retains unknown server messages verbatim. Metadata checks do not verify generation access.
 
-Native Ollama replies that fill the configured context window before the output budget use `model_context_limit`.
-Output-budget exhaustion uses `model_truncated`. When usage is unavailable, truncation uses that generic code.
+Requests that exceed the available input budget after compaction and native Ollama replies that fill the configured
+window before the output budget use `model_context_limit`. Output-budget exhaustion uses `model_truncated`.
+When usage is unavailable, truncation uses that generic code.
 The client distinguishes these failures. Increasing the output limit alone cannot enlarge the context window shared
 by the prompt and response.
 

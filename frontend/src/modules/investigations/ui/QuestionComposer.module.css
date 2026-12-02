@@ -85,6 +85,39 @@
   color: var(--muted);
   white-space: nowrap;
 }
+.composer-foot .context-trigger {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  padding: 0;
+  color: var(--primary);
+}
+.context-track,
+.context-fill {
+  fill: none;
+  stroke-width: 2;
+}
+.context-track {
+  stroke: var(--faint);
+  stroke-opacity: 0.75;
+}
+.context-fill {
+  stroke: currentcolor;
+  stroke-linecap: round;
+}
+.context-details {
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.context-change-details {
+  display: grid;
+  gap: 2px;
+  margin-block-start: 5px;
+  padding-block-start: 6px;
+  border-block-start: 1px solid color-mix(in srgb, currentcolor 30%, transparent);
+}
 
 @media (max-width: 1200px) {
   .query-limit {
@@ -117,5 +150,8 @@
   .composer-foot button {
     min-height: 44px;
     font-size: 13px;
+  }
+  .composer-foot .context-trigger {
+    width: 44px;
   }
 }

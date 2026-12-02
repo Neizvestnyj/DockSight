@@ -16,6 +16,7 @@ import { targetKey } from '../../../shared/contracts/contracts';
 import type { Action, Container, DiagnosticTarget, GroupTarget } from '../../../shared/contracts/contracts';
 import type { Transport } from '../../../shared/contracts/transport';
 import type { SavedTurn } from '../../../shared/contracts/investigation-contracts';
+import type { ModelSelection } from '../../../shared/contracts/model-contracts';
 import { useQuestionView } from '../model/useQuestionView';
 import type { Turn } from '../model/turns';
 import { ActionReview } from '../../actions';
@@ -38,6 +39,7 @@ interface Props {
   draft: string;
   setDraft: (value: string) => void;
   host: string;
+  selectedModel?: ModelSelection;
   blockedReason?: MessageKey;
   group?: GroupTarget;
   target?: DiagnosticTarget;
@@ -55,6 +57,7 @@ export function Investigation({
   draft,
   setDraft,
   host,
+  selectedModel,
   blockedReason,
   group,
   target,
@@ -465,6 +468,9 @@ export function Investigation({
         draft={draft}
         setDraft={setDraft}
         host={host}
+        context={investigation.contextReading(selectedModel)}
+        contextAnnouncements={investigation.contextAnnouncements}
+        demo={demo}
         blockedReason={blockedReason}
         running={running}
         hasTurn={Boolean(turn)}

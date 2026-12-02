@@ -1,7 +1,153 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiClient } from './api';
-import { consumeEvents } from './stream';
+import { consumeEvents, consumeSnapshots } from './stream';
 import { demoContainer, demoSystemStatus } from '../demo/demo';
+import { savedTurnSchema, type SavedTurn } from '../../shared/contracts/investigation-contracts';
+
+const observedBudget = {
+  used_tokens: 11_800,
+  window_tokens: 16_384,
+  scope: 'input',
+  measurement: 'provider',
+  state: 'ready',
+  last_context_change: null,
+} as const;
+
+/** Supply a terminal saved snapshot without relying on production serialization. */
+function observedTurn(): SavedTurn {
+  return {
+    schema_version: 1,
+    id: crypto.randomUUID(),
+    investigation_id: crypto.randomUUID(),
+    actor: 'operator',
+    host: 'local',
+    submission_id: crypto.randomUUID(),
+    request_id: 'request',
+    query: 'What happened?',
+    target: null,
+    model: { provider: 'ollama', model: 'local' },
+    clarification_of: null,
+    resolved_by_turn_id: null,
+    state: 'completed',
+    revision: 2,
+    created_at: '2026-11-28T12:00:00Z',
+    updated_at: '2026-11-28T12:00:00Z',
+    finished_at: '2026-11-28T12:00:00Z',
+    progress: [],
+    progress_truncated: false,
+    trace: [],
+    answer: null,
+    selection: null,
+    error: null,
+  };
+}
+
+it('opts into context budgets on all saved-turn paths', async () => {
+  const row = { ...observedTurn(), context_budget: observedBudget };
+  const page = { items: [row], next_cursor: null };
+  const detail = {
+    id: row.investigation_id,
+    host: row.host,
+    title: row.query,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    active_turn_id: null,
+    turn_count: 1,
+    workspace: { revision: 0, draft: '', target: null, selected_container: null, view: 'diagnostics' },
+    turns: page,
+  };
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(detail))
+    .mockResolvedValueOnce(Response.json(page))
+    .mockResolvedValueOnce(Response.json({ snapshot: row, created: false }))
+    .mockResolvedValueOnce(Response.json(row))
+    .mockResolvedValueOnce(streamResponse(`event: turn.snapshot\nid: 2\ndata: ${JSON.stringify(row)}\n\n`))
+    .mockResolvedValueOnce(Response.json(row));
+  const client = new ApiClient('/api/v1', 'token', fetcher);
+  const signal = new AbortController().signal;
+  const receive = vi.fn<(row: SavedTurn) => void>();
+  const investigation = `/api/v1/investigations/${detail.id}`;
+  const turn = `/api/v1/turns/${row.id}`;
+  const calls = [
+    client.investigation(detail.id, signal),
+    client.olderTurns(detail.id, 'cursor/1', signal),
+    client.startTurn(
+      detail.id,
+      {
+        kind: 'question',
+        query: row.query,
+        submission_id: row.submission_id,
+        expected_revision: 0,
+        target: null,
+        model: row.model,
+      },
+      signal,
+    ),
+    client.turn(row.id, signal),
+    client.observeTurn(row.id, receive, signal),
+    client.cancelTurn(row.id),
+  ];
+  const results = await Promise.allSettled(calls);
+  expect(fetcher.mock.calls.map(([url, init]) => [init?.method ?? 'GET', url])).toEqual([
+    ['GET', `${investigation}?include_context_budget=true`],
+    ['GET', `${investigation}/turns?limit=20&before=cursor%2F1&include_context_budget=true`],
+    ['POST', `${investigation}/turns?include_context_budget=true`],
+    ['GET', `${turn}?include_context_budget=true`],
+    ['GET', `${turn}/events?include_context_budget=true`],
+    ['POST', `${turn}/cancel?include_context_budget=true`],
+  ]);
+  expect(results).toEqual([
+    { status: 'fulfilled', value: detail },
+    { status: 'fulfilled', value: page },
+    { status: 'fulfilled', value: { snapshot: row, created: false } },
+    { status: 'fulfilled', value: row },
+    { status: 'fulfilled', value: undefined },
+    { status: 'fulfilled', value: row },
+  ]);
+  expect(receive).toHaveBeenCalledExactlyOnceWith(row);
+});
+
+it('validates context budgets while accepting legacy snapshots, zero counts and unknown windows', () => {
+  const row = observedTurn();
+  const contextChange = { sequence: 1, kind: 'trimmed', before_tokens: 10, after_tokens: 0 };
+  const budget = {
+    ...observedBudget,
+    used_tokens: 0,
+    window_tokens: null,
+    measurement: 'estimate',
+    last_context_change: contextChange,
+  };
+  expect(savedTurnSchema.safeParse(row).success).toBe(true);
+  expect(savedTurnSchema.safeParse({ ...row, context_budget: null }).success).toBe(true);
+  expect(savedTurnSchema.safeParse({ ...row, context_budget: budget }).success).toBe(true);
+  for (const invalid of [
+    { used_tokens: Number.MAX_SAFE_INTEGER + 1 },
+    { used_tokens: -1 },
+    { window_tokens: 0 },
+    { scope: 'unknown' },
+    { measurement: 'guess' },
+    { extra: 'untrusted' },
+    { last_context_change: { ...contextChange, sequence: 0 } },
+    { last_context_change: { ...contextChange, before_tokens: null } },
+    { last_context_change: { ...contextChange, after_tokens: null } },
+  ]) {
+    expect(savedTurnSchema.safeParse({ ...row, context_budget: { ...budget, ...invalid } }).success).toBe(false);
+  }
+});
+
+it('delivers equal-revision budget enrichment and skips stale terminal frames', async () => {
+  const terminal = observedTurn();
+  const running = { ...terminal, state: 'running', finished_at: null };
+  const enriched = { ...running, context_budget: observedBudget };
+  const rows = [running, enriched, { ...terminal, revision: 1 }, { ...terminal, revision: 3 }];
+  const response = streamResponse(
+    rows.map((row) => `event: turn.snapshot\nid: ${row.revision}\ndata: ${JSON.stringify(row)}\n\n`).join(''),
+  );
+  const received: SavedTurn[] = [];
+  await consumeSnapshots(response, (row) => received.push(row));
+  expect(received).toEqual([running, enriched, rows[3]]);
+});
 
 it('keeps a chat query in the request body and scopes container search to the chosen host and group', async () => {
   const client = new ApiClient('/api/v1', 'token', async (url, init) => {

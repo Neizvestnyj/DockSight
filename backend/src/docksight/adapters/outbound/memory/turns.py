@@ -5,6 +5,7 @@ from docksight.adapters.outbound.persistence.codec import utc_text
 from docksight.application.investigations.contracts import (
     AcceptedTurn,
     ClarificationTurn,
+    ContextHistory,
     SavedTurn,
     StartTurn,
     TurnOutcome,
@@ -19,7 +20,6 @@ from docksight.application.investigations.lifecycle import (
     finished_snapshot,
     updated_snapshot,
 )
-from docksight.application.ports.models import ModelMessage
 from docksight.domain.errors import ErrorKind
 
 
@@ -117,20 +117,25 @@ class MemoryTurnStore:
         current = await self.archive.read_turn(actor, turn_id)
         saved = finished_snapshot(current, outcome, now)
         archive = self.archive
-        context = append_context(archive.history.contexts.get(saved.investigation_id, ()), saved)
+        context = None
+        if saved.state == "completed":
+            prior = outcome.context or archive.history.contexts.get(saved.investigation_id, ContextHistory())
+            context = append_context(prior, saved)
         amendments = {saved.id: self._encoded(saved)}
         view = archive.owned(actor, saved.investigation_id)
         archive.check_capacity(
             actor, view.id, view.workspace, turns=archive.history.turns | amendments, context=context, reserved=0
         )
         archive.history.turns.update(amendments)
-        archive.history.contexts[saved.investigation_id] = context
+        if context is not None:
+            archive.history.contexts[saved.investigation_id] = context
         archive.history.reserved.pop(saved.investigation_id, None)
         archive.history.scopes.pop((actor, saved.host), None)
         archive.history.investigations[view.id] = view.model_copy(update={"active_turn_id": None, "updated_at": now})
         return saved.model_copy(deep=True)
 
-    async def context(self, actor: str, investigation_id: str) -> tuple[ModelMessage, ...]:
+    async def context(self, actor: str, investigation_id: str) -> ContextHistory:
         """Return only plain bounded history after archive ownership has been checked."""
         self.archive.owned(actor, investigation_id)
-        return self.archive.history.contexts.get(investigation_id, ())
+        context = self.archive.history.contexts.get(investigation_id, ContextHistory())
+        return ContextHistory.model_validate(context.model_dump())
