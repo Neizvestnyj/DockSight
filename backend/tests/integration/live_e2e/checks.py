@@ -17,6 +17,8 @@ from tests.integration.live_e2e.lab import ComposeLab
 
 # Covers the 800-line finite fixture and continuous probes within 90s setup plus a 240s turn.
 _SOURCE_LOG_LINES: Final = 1000
+_LOG_ERROR_NAME: Final = re.compile(r"\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)\b")
+_MARKED_LOG_FRAGMENT: Final = re.compile(r"""(?:"[^"\n]+"|'[^'\n]+'|«[^»\n]+»|“[^”\n]+”|\([^()\n]+\))""")
 
 
 def check_selection(events: list[dict[str, Any]], lab: ComposeLab) -> None:
@@ -45,10 +47,11 @@ def check_language(text: str, language: str, verbatim: tuple[str, ...] = ()) -> 
     """Require model-authored prose in the requested language without translating quoted runtime text."""
     prose = re.sub(r"```[\s\S]*?```|`[^`]*`", "", text)
     for fragment in sorted(verbatim, key=len, reverse=True):
-        prose = prose.replace(fragment, "")
+        prose = _complete_fragment(fragment).sub(" ", prose)
     prose = re.sub(r"\b[\w./:@-]*[\d_./:@-][\w./:@-]*\b", "", prose)
     prose = re.sub(
-        r"\b(?:Docker|Compose|Swarm|Grafana|PostgreSQL|nginx|Telegram|Chat\s+ID|OOM|CPU|SIGKILL|SIGTERM)\b",
+        r"\b(?:Docker|Compose|Swarm|Grafana|PostgreSQL|nginx|Telegram|Chat\s+ID|OOM|CPU|SIGKILL|SIGTERM"
+        r"|created|running|paused|restarting|removing|exited|dead)\b",
         "",
         prose,
         flags=re.I,
@@ -61,6 +64,11 @@ def check_language(text: str, language: str, verbatim: tuple[str, ...] = ()) -> 
     assert counts[language] >= 2 and counts[language] > counts[other], f"Expected {language} narrative language: {text}"
 
 
+def _complete_fragment(fragment: str) -> re.Pattern[str]:
+    """Match observed text without removing pieces of neighboring words."""
+    return re.compile(rf"(?<!\w){re.escape(fragment)}(?!\w)")
+
+
 def check_narrative(answer: DiagnosisResponse, language: str, identifiers: tuple[str, ...]) -> None:
     """Check every displayed model explanation independently while excluding raw observations and traces."""
     fields = [answer.summary]
@@ -71,20 +79,29 @@ def check_narrative(answer: DiagnosisResponse, language: str, identifiers: tuple
     for card in answer.widgets:
         if isinstance(card, ContainerStatusCard) and card.recommendation and card.recommendation.reason:
             fields.append(card.recommendation.reason)
+    messages = _log_messages(answer)
+    error_names = tuple(name for message in messages for name in _LOG_ERROR_NAME.findall(message))
+    verbatim = (*identifiers, *messages, *error_names)
     for text in fields:
-        check_language(text, language, (*identifiers, *_verbatim_logs(answer, text)))
+        check_language(text, language, (*verbatim, *_observed_excerpts(text, messages)))
 
 
-def _verbatim_logs(answer: DiagnosisResponse, text: str) -> tuple[str, ...]:
-    """Exclude quoted or embedded observations without accepting an untranslated log as the entire explanation."""
-    messages = tuple(
+def _log_messages(answer: DiagnosisResponse) -> tuple[str, ...]:
+    """Collect the observed log text retained in the diagnosis cards."""
+    return tuple(
         entry.message for card in answer.widgets if isinstance(card, LogAnomalyCard) for entry in card.logs.entries
     )
-    quotes = (("'", "'"), ('"', '"'), ("\u00ab", "\u00bb"), ("\u201c", "\u201d"))
-    return (
-        *(f"{left}{message}{right}" for message in messages for left, right in quotes),
-        *(message for message in messages if message.rstrip(".") != text.strip().rstrip(".")),
-    )
+
+
+def _observed_excerpts(text: str, messages: tuple[str, ...]) -> tuple[str, ...]:
+    """Return quoted or parenthesized excerpts that occur verbatim in an observed log message."""
+    excerpts: list[str] = []
+    for marked_fragment in _MARKED_LOG_FRAGMENT.findall(text):
+        fragment = marked_fragment[1:-1].strip()
+        pattern = _complete_fragment(fragment)
+        if fragment and any(pattern.search(message) for message in messages):
+            excerpts.append(fragment)
+    return tuple(excerpts)
 
 
 def check_answer(events: list[dict[str, Any]], lab: ComposeLab, case: Case, language: str = "en") -> DiagnosisResponse:
@@ -109,7 +126,7 @@ def check_diagnosis(answer: DiagnosisResponse, lab: ComposeLab, case: Case, lang
     _check_references(answer, ids)
     names = {row.id: row.name for row in containers.values()}
     assert all(row.container_name == names.get(row.container_id or "") for row in answer.evidence)
-    identifiers = (lab.project, *ids, *(row.name for row in lab.containers.values()))
+    identifiers = (lab.project, *ids, *names.values())
     check_narrative(answer, language, identifiers)
     _check_diagnostic_scope(answer, lab, case, ids)
     _check_logs(answer, lab)

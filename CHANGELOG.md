@@ -10,6 +10,10 @@ Date new releases by the latest commit for that version. Version links show the 
 
 - Refresh backend and frontend runtime and development dependencies.
 
+### Fixed
+
+- Account for quoted log evidence and Docker state labels in local model language checks.
+
 ### Security
 
 - Update ESLint's transitive `cross-spawn` dependency to address a Windows command injection advisory.

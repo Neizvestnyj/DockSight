@@ -140,7 +140,9 @@ def test_language_check_preserves_observed_logs_without_requiring_their_translat
             "summary": "Контейнер завершился. Причина пока неизвестна." if language == "ru" else "The worker exited.",
             "uncertain": True,
             "cause": {
-                "immediate": f"Ошибка запуска: {observed}." if language == "ru" else message,
+                "immediate": f"Ошибка запуска: {observed}."
+                if language == "ru"
+                else f"The startup log reports: {observed}.",
                 "unknowns": [f"Точная причина в логах не указана однозначно (только фраза '{message}')."]
                 if language == "ru"
                 else ["The underlying cause remains unknown."],
@@ -159,6 +161,60 @@ def test_language_check_preserves_observed_logs_without_requiring_their_translat
         }
     )
     check_narrative(answer, language, ())
+
+
+def _narrative_with_startup_logs(immediate: str, language: str) -> DiagnosisResponse:
+    """Build a host narrative with the observed messages from two failed containers."""
+    messages = (
+        (
+            "backend",
+            "DatabaseConnectionError: PostgreSQL connection refused at 127.0.0.1:5432 during startup migration",
+        ),
+        ("standalone", "StandaloneStartupError: startup failed"),
+    )
+    return DiagnosisResponse.model_validate(
+        {
+            "summary": "Два контейнера завершили работу." if language == "ru" else "Two containers stopped.",
+            "uncertain": True,
+            "cause": {"immediate": immediate, "unknowns": [], "evidence_ids": ["e1"]},
+            "evidence": [],
+            "widgets": [
+                {
+                    "widget_type": "log_anomalies",
+                    "host": "e2e",
+                    "container_id": container,
+                    "evidence_ids": ["e1"],
+                    "logs": {"entries": [{"timestamp": None, "message": message}], "truncated": False},
+                }
+                for container, message in messages
+            ],
+        }
+    )
+
+
+def test_russian_narrative_accepts_observed_log_excerpts_and_docker_state() -> None:
+    answer = _narrative_with_startup_logs(
+        "Контейнеры exited \u0441 кодом выхода 1 из-за ошибок при запуске: "
+        "DatabaseConnectionError (PostgreSQL connection refused) и StandaloneStartupError.",
+        "ru",
+    )
+    check_narrative(answer, "ru", ())
+
+
+@pytest.mark.parametrize(
+    ("immediate", "language"),
+    [
+        ("The containers failed at startup из-за ошибок (PostgreSQL connection refused).", "ru"),
+        ("DatabaseConnectionError: PostgreSQL connection refused at 127.0.0.1:5432 during startup migration", "en"),
+        ("exited: DatabaseConnectionError (PostgreSQL connection refused), StandaloneStartupError.", "en"),
+        ("Сбой (connection refuse).", "ru"),
+        ("Сбой OtherServiceStartupError.", "ru"),
+        ("Сбой unexited.", "ru"),
+    ],
+)
+def test_narrative_rejects_wrong_language_and_evidence_without_prose(immediate: str, language: str) -> None:
+    with pytest.raises(AssertionError, match="language"):
+        check_narrative(_narrative_with_startup_logs(immediate, language), language, ())
 
 
 @pytest.mark.parametrize("url", ["http://127.0.0.1:11434", "http://localhost:11434/", "http://[::1]:11434"])
