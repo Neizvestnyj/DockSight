@@ -6,6 +6,10 @@ Date new releases by the latest commit for that version. Version links show the 
 
 ## [1.2.0] - 2026-12-03
 
+### Added
+
+- Suggest Restart in the initial diagnosis when current observations support another startup attempt.
+
 ### Changed
 
 - Refresh backend and frontend runtime and development dependencies.

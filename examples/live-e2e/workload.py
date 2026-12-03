@@ -131,6 +131,21 @@ def crash() -> None:
     raise SystemExit(1)
 
 
+def bootstrap_retry() -> None:
+    """Persist first-start progress so the same container can resume on the next start."""
+    marker = Path("initialization.complete")
+    if not marker.is_file():
+        marker.touch()
+        print(
+            "First-run initialization completed and saved progress. The next start can resume from the saved marker."
+        )
+        raise SystemExit(1)
+    print("Startup resumed from the saved initialization marker")
+    Path("ready").touch()
+    while True:
+        time.sleep(1)
+
+
 def unknown() -> None:
     """Exit with 137 without triggering an OOM or recording a cause; this does not simulate SIGKILL."""
     print("Worker ended without recording the reason for termination")
@@ -150,6 +165,7 @@ def main() -> None:
         "clean-shutdown": graceful,
         "unhealthy": unhealthy,
         "crash": crash,
+        "bootstrap-retry": bootstrap_retry,
         "unknown": unknown,
     }
     if sys.argv[1] not in modes:

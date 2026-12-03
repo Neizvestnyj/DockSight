@@ -2,8 +2,13 @@ from typing import Final
 
 from docker.models.containers import Container
 
+RETRY_STARTUP_LOG: Final = (
+    "First-run initialization completed and saved progress. The next start can resume from the saved marker."
+)
+
 FAILURES: Final = {
     "backend": (1, False, "DatabaseConnectionError"),
+    "bootstrap-retry": (1, False, RETRY_STARTUP_LOG),
     "grafana": (1, False, "could not find Chat Id"),
     "oom": (137, True, "Starting a 256 MiB allocation"),
     "unknown": (137, False, "Worker ended without recording"),

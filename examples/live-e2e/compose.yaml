@@ -51,6 +51,11 @@ services:
     <<: *worker
     command: [crash]
     restart: on-failure
+  bootstrap-retry:
+    <<: *worker
+    working_dir: /tmp
+    command: [bootstrap-retry]
+    restart: "no"
   logs:
     <<: *worker
     command: [logs]

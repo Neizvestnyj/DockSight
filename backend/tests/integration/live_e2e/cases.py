@@ -34,6 +34,11 @@ class Case:
         """Ask about the observed namespace or exact ID without suggesting a failure explanation."""
         if self.group:
             return self._group_query(project, language)
+        if self.name == "retryable-startup":
+            return {
+                "ru": f"Что случилось \u0441 контейнером {container_id}?",
+                "en": f"What happened to container {container_id}?",
+            }[language]
         if language == "ru":
             return (
                 f"Проверь контейнер {container_id}. Объясни, что случилось и что пока неизвестно. "
@@ -94,6 +99,7 @@ CASES: Final = (
     Case("compose-unscoped", ("backend", "grafana", "nginx", "database-stopped"), group=True, spelling="unscoped"),
     Case("oom", ("oom",), causal_profile="oom", production_limits=True),
     Case("crash-loop", ("crash",)),
+    Case("retryable-startup", ("bootstrap-retry",)),
     Case("truncated-logs", ("logs",)),
     Case("unknown-exit", ("unknown",), causal_profile="unknown_exit", production_limits=True),
     Case("clean-shutdown", ("clean-shutdown",), causal_profile="clean_shutdown", production_limits=True),
