@@ -11,11 +11,20 @@ from pydantic import SecretStr
 
 from docksight.application.views.schemas import DiagnosisResponse
 from docksight.bootstrap import Settings
-from tests.integration.live_e2e.cases import CASES, Case
+from tests.integration.live_e2e.cases import CASES, HOST_CONTEXT_CASE, Case
 from tests.integration.live_e2e.checks import check_language, check_narrative, check_selection
+from tests.integration.live_e2e.conftest import _cases_for
 from tests.integration.live_e2e.lab import OWNER_LABEL, ROOT, ComposeLab, require_owner, run_command
 from tests.integration.live_e2e.server import live_api, local_model_url, require_local_models
 from tests.integration.live_e2e.test_browser import _run_browser
+
+
+def test_dense_host_case_is_selected_only_for_saved_turn_http_observation() -> None:
+    cases = [HOST_CONTEXT_CASE.name]
+    assert _cases_for("test_live_host_overview_context", cases) == [HOST_CONTEXT_CASE]
+    assert _cases_for("test_live_diagnosis", cases) == []
+    assert _cases_for("test_live_browser", cases) == []
+    assert HOST_CONTEXT_CASE.nginx_replicas == 21
 
 
 def test_bare_host_case_does_not_request_the_choice_required_for_named_ambiguity() -> None:
@@ -278,7 +287,7 @@ def test_unscoped_fixture_scales_nginx_only_when_it_is_selected(
 ) -> None:
     lab = object.__new__(ComposeLab)
     lab.owner, lab.project = "own-run", "host-project"
-    lab.case = Case("host-fixture", services, group=True, spelling="unscoped")
+    lab.case = Case("host-fixture", services, group=True, spelling="unscoped", nginx_replicas=21)
     lab.client = Mock()
     lab.client.containers.list.return_value = []
     calls: list[list[str]] = []
@@ -290,6 +299,8 @@ def test_unscoped_fixture_scales_nginx_only_when_it_is_selected(
     monkeypatch.setattr("tests.integration.live_e2e.lab.run_command", capture)
     lab._compose(lab.project, services)
     assert ("--scale" in calls[0]) is ("nginx" in services)
+    if "nginx" in services:
+        assert calls[0][calls[0].index("--scale") + 1] == "nginx=21"
 
 
 @pytest.mark.parametrize("field", ["remote_model", "remote_host"])

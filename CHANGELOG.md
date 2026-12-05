@@ -4,7 +4,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Date new releases by the latest commit for that version. Version links show the corresponding changes.
 
-## [1.2.0] - 2026-12-03
+## [1.2.0] - 2026-12-05
 
 ### Added
 
@@ -13,6 +13,8 @@ Date new releases by the latest commit for that version. Version links show the 
 ### Changed
 
 - Refresh backend and frontend runtime and development dependencies.
+- Rotate automatic host log reads across projects and standalone containers within each severity level. Track skipped
+  and failed reads separately from collected excerpts omitted from the model input.
 
 ### Fixed
 

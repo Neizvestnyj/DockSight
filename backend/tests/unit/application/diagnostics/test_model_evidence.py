@@ -2,8 +2,11 @@ import json
 
 from docksight.application.diagnostics.context import EvidenceContext
 from docksight.application.diagnostics.model_evidence import project_evidence
-from docksight.application.ports.models import ModelMessage
+from docksight.application.diagnostics.tools import DiagnosticTools
+from docksight.application.ports.models import ModelMessage, ToolCall
 from docksight.domain.diagnostics import JsonObject, JsonValue
+from docksight.domain.runtime import LogBatch, LogEntry
+from tests.fakes import DiscoveryRuntime
 
 
 def test_tight_projection_limits_inventory_and_cites_only_retained_rows() -> None:
@@ -46,3 +49,95 @@ def test_tight_projection_retains_stack_totals_and_flags_omitted_members_and_var
     assert env["context_omitted_fields"] is True
     assert env["data"]["variables"] == {"APP_ENV": "testing", "FEATURE": "x" * 128}
     assert valid == {"e1", "e2"}
+
+
+class HostLogRuntime(DiscoveryRuntime):
+    """Return an empty first result and distinguish the remaining sources by their readable tails."""
+
+    async def logs(self, host: str, container_id: str, lines: int, max_bytes: int) -> LogBatch:
+        """Return unicode noise before each source marker to exercise a UTF-8 byte limit."""
+        if container_id == self.rows[0].id:
+            return LogBatch(())
+        return LogBatch((LogEntry("ошибка" * 200), LogEntry(f"SOURCE-{container_id[0]}")))
+
+
+async def test_host_log_excerpts_only_shrink_and_empty_logs_do_not_consume_the_single_sample() -> None:
+    runtime, context = HostLogRuntime(), EvidenceContext()
+    tools = DiagnosticTools(runtime, context, "local", inventory=runtime.rows)
+    result = await tools.execute(ToolCall("host", "inspect_host", {}))
+    observations = _assert_host_log_bounds(result["observations"], context)
+    original = ModelMessage("tool", json.dumps(result), tool_name="inspect_host")
+    expected = {"collected": 3, "failed": 0, "not_collected": 0, "sources_without_log_text": 1}
+    for level in (0, 1, 2):
+        projected, _ = project_evidence([original], context, level)
+        host = json.loads(projected[0].content)
+        assert [row for row in host["observations"] if row["kind"] == "logs"] == observations
+        assert host["overview"]["log_coverage"] == {**expected, "visible_log_sources": 2, "omitted_log_sources": 0}
+
+    projected, eligible = project_evidence([original], context, 4)
+    host = json.loads(projected[0].content)
+    empty, visible, omitted = [row for row in host["observations"] if row["kind"] == "logs"]
+    assert empty["data"]["entries"] == []
+    assert empty["container_data"]["name"] == "backend-1" and "e2" in eligible
+    assert visible["data"]["entries"][0]["message"] == "SOURCE-3"
+    assert omitted["log_projection"] == "context_omitted" and "evidence_id" not in omitted
+    assert omitted["container_data"]["name"] == "grafana-1" and "e6" in eligible
+    assert observations[-1]["evidence_id"] not in eligible
+    assert host["overview"]["log_coverage"] == {**expected, "visible_log_sources": 1, "omitted_log_sources": 1}
+
+
+def _assert_host_log_bounds(rows: list[JsonObject], context: EvidenceContext) -> list[JsonObject]:
+    """Verify that each bounded host log carries one exact snapshot alongside its excerpt."""
+    observations = [row for row in rows if row["kind"] == "logs"]
+    assert len(observations) == 3
+    assert all(len(json.dumps(row["data"], ensure_ascii=False).encode()) <= 768 for row in observations)
+    assert any(len(batch.entries[0].message) > 768 for batch in context.logs.values() if batch.entries)
+    sample = observations[1]
+    assert sample["container_name"] == "unrelated-1" and sample["container_evidence_id"] == "e4"
+    assert sample["container_data"]["id"] == sample["container_id"]
+    assert all(row.get("evidence_id") != "e4" for row in rows)
+    return observations
+
+
+async def test_host_result_byte_guard_removes_the_clipped_citation_and_recounts_coverage() -> None:
+    runtime, context = HostLogRuntime(), EvidenceContext()
+    tools = DiagnosticTools(runtime, context, "local", inventory=runtime.rows)
+    result = await tools.execute(ToolCall("host", "inspect_host", {}))
+    omitted_id = result["observations"][-1]["evidence_id"]
+    prior_size = len(json.dumps(result, ensure_ascii=False).encode())
+    filler = {"kind": "env", "container_id": runtime.rows[0].id, "data": {"v": "x" * (65536 - prior_size + 100)}}
+    result["observations"].insert(0, filler)
+    original = ModelMessage("tool", json.dumps(result), tool_name="inspect_host")
+    assert len(original.content.encode()) > 65536
+
+    projected, eligible = project_evidence([original], context, 0)
+    assert len(projected[0].content.encode()) <= 65536
+    data = json.loads(projected[0].content)
+    assert data["projection_truncated"] is True
+    assert omitted_id not in eligible
+    assert data["overview"]["log_coverage"] == {
+        "collected": 3,
+        "failed": 0,
+        "not_collected": 0,
+        "visible_log_sources": 1,
+        "omitted_log_sources": 1,
+        "sources_without_log_text": 1,
+    }
+    coverage = next(row for row in data["overview"]["logs"] if row.get("log_projection") == "context_omitted")
+    assert coverage["state"] == "collected" and "evidence_id" not in coverage
+    assert context.logs[omitted_id].entries[-1].message == "SOURCE-2"
+
+
+async def test_host_log_snapshot_pointer_does_not_make_an_omitted_snapshot_eligible() -> None:
+    runtime, context = HostLogRuntime(), EvidenceContext()
+    tools = DiagnosticTools(runtime, context, "local", inventory=runtime.rows)
+    result = await tools.execute(ToolCall("host", "inspect_host", {}))
+    log = next(row for row in result["observations"] if row.get("evidence_id") == "e5")
+    log.pop("container_data")
+    original = ModelMessage("tool", json.dumps(result), tool_name="inspect_host")
+
+    projected, eligible = project_evidence([original], context, 0)
+    data = json.loads(projected[0].content)
+    log = next(row for row in data["observations"] if row.get("evidence_id") == "e5")
+    assert "e4" not in eligible and "e5" in eligible
+    assert "container_evidence_id" not in log and log["container_name"] == "unrelated-1"

@@ -10,6 +10,7 @@ from tests.integration.live_e2e.cases import (
     CASES,
     FOLLOW_UP_CASES,
     FOLLOW_UP_SHUTDOWN_CASE,
+    HOST_CONTEXT_CASE,
     SUITES,
     Case,
     selected_scenarios,
@@ -30,7 +31,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption(
         "--e2e-case",
         action="append",
-        choices=[row.name for row in (*CASES, *FOLLOW_UP_CASES)],
+        choices=[row.name for row in (*CASES, *FOLLOW_UP_CASES, HOST_CONTEXT_CASE)],
         help="Select a scenario; repeat",
     )
 
@@ -44,6 +45,7 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         "test_live_follow_up",
         "test_live_shutdown_group_follow_up",
         "test_live_tight_context_keeps_follow_up",
+        "test_live_host_overview_context",
     }:
         return
     names = metafunc.config.getoption("e2e_model") or ["disabled"]
@@ -61,6 +63,7 @@ def _cases_for(function: str, selected: list[str] | None) -> list[Case]:
         "test_live_follow_up": FOLLOW_UP_CASES,
         "test_live_shutdown_group_follow_up": (FOLLOW_UP_SHUTDOWN_CASE,),
         "test_live_tight_context_keeps_follow_up": (FOLLOW_UP_CASES[0],),
+        "test_live_host_overview_context": (HOST_CONTEXT_CASE,),
     }.get(function)
     if cases is None:
         return _selected_cases(selected, function == "test_live_browser")

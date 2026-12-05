@@ -165,6 +165,21 @@ A plain restart cannot supply missing required configuration. Do not promise rec
 On other widget types and when no operation is supported, set both action=null and action_reason=null.
 The server decides permissions, prepares action IDs, and always requires operator confirmation."""
 
+HOST_GUIDANCE: Final = """Decide the status card actions for the host before composing the summary.
+1. Read each host log observation as one resource with container_data and its own log data. Identify stopped containers
+   whose own log says initialization was saved and the next start can resume it, even if the exit reason is unknown.
+2. Set action="restart" on each such container's container_status and explain the saved progress in action_reason.
+   Put that one observation's container_evidence_id and evidence_id together in the status card's evidence_ids.
+3. Check every non-null action against that container's own evidence. If container A's log shows an unavailable
+   dependency and B's log shows saved progress, A's action and action_reason stay null. Only B gets Restart. If several
+   containers have independent evidence for useful operations, each may receive its own recommendation.
+   A retry condition described in prose still needs action="restart" on the corresponding status card.
+4. If log_coverage.not_collected is positive, say in summary that some logs were not collected. For example:
+   "Some container logs were not collected." or "Логи некоторых контейнеров не собраны."
+   If log_coverage.failed is positive, also say some log reads failed. Report omitted collected text separately
+   when omitted_log_sources is positive. Use the requested language and actual counts. Skipped logs do not change
+   observed container states. Suggest narrowing to an exact container or project for fresh reads if useful."""
+
 
 def group_catalog(candidates: tuple[GroupTarget, ...]) -> str:
     """Supply a bounded catalog without granting model-authored names authority over runtime scope."""
@@ -197,6 +212,8 @@ def final_prompt(query: str, context: EvidenceContext | None = None, citations: 
     guidance = "\n" + CAUSAL_GUIDANCE + "\n" + ACTION_GUIDANCE
     if context is None:
         return instruction + guidance
+    if context.host_overview is not None:
+        guidance += "\n" + HOST_GUIDANCE
     visible = citations if citations is not None else frozenset(context.evidence)
     return (
         instruction

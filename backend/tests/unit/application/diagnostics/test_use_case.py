@@ -101,6 +101,38 @@ class NoisyGroup(DiscoveryRuntime):
         return LogBatch((LogEntry("OLDER_NOISE" * 220), LogEntry(last)))
 
 
+async def test_final_host_request_refreshes_coverage_including_a_later_read_outside_the_model_preview() -> None:
+    runtime = NoisyGroup()
+    target = replace(runtime.rows[0], id="9" * 64, name="z-target", state="running", exit_code=0)
+    runtime.rows += (*(replace(target, id=f"{i:064x}", name=f"running-{i}") for i in range(8)), target)
+    model = ScriptedModel(
+        [
+            ModelReply("", (ToolCall("read", "get_container_logs", {"container_id": target.id}),)),
+            ModelReply("Ready"),
+            ModelReply(proposal("e2")),
+        ]
+    )
+    diagnostics = Diagnostics(runtime, model, Redactor())
+    events = [event async for event in diagnostic_stream(diagnostics, "alice", "local", "What happened?")]
+    assert events[-1]["type"] == "turn.completed", events[-1]
+    messages = model.requests[-1][0]
+    host = next(json.loads(row.content) for row in messages if row.tool_name == "inspect_host")
+    later = next(json.loads(row.content) for row in messages if row.tool_name == "get_container_logs")
+    assert len(host["overview"]["members"]) == 8
+    assert target.id not in {row["container_id"] for row in host["overview"]["members"]}
+    assert host["overview"]["log_coverage"] == {
+        "collected": 4,
+        "failed": 0,
+        "not_collected": 0,
+        "visible_log_sources": 4,
+        "omitted_log_sources": 0,
+        "sources_without_log_text": 0,
+    }
+    assert "SECOND_SOURCE_TIMED_OUT" in [row["message"] for row in later["data"]["entries"]]
+    answer = next(event["answer"] for event in events if event["type"] == "answer.ready")
+    assert later["evidence_id"] in {row["evidence_id"] for row in answer["host_overview"]["logs"]}
+
+
 class ProjectionModel(SizedModel):
     """Fit only calls where the tail remains and the omitted source cannot support a citation."""
 

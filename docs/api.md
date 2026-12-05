@@ -499,17 +499,21 @@ from Docker observations. Running counts describe processes, independently of he
 
 The report displays up to 32 members, prioritizing OOM, unhealthy, dead, restarting, and nonzero exits before weaker
 signals. `attention` marks candidates for review. An exit with code zero may be expected.
-Automatic log collection reads at most four displayed candidates, with at most 200 lines and 4 KiB per container.
+Automatic log collection attempts at most four displayed candidates, with at most 200 lines and 4 KiB per container.
+Within each severity rank, it visits each Compose project and the ungrouped candidates before repeating any group.
+A failed read uses one attempt. Collection order does not change the report's display order.
 `logs` distinguishes collected, failed, and skipped reads. Skipped candidates use `host_log_limit`. The model may
-request
-additional read-only evidence within the turn budgets. Later attempts update coverage for displayed members.
+request additional read-only evidence within the turn budgets. Later attempts update coverage for displayed members.
 Reads outside the preview retain their evidence without expanding the preview. Missing logs never mean that a container
 was checked.
 
 `truncated` signals an inventory, member, group-choice, or metadata limit. Overview metadata is bounded to 32 KiB and
 the remaining turn evidence budget. Clipping preserves counts for the capped inventory. The model receives at most
 eight prioritized member rows. The public report retains up to 32. Model tool results are bounded to 64 KiB.
-`projection_truncated` marks omitted member detail or observations.
+`projection_truncated` marks omitted member detail or observations. Automatic host tool results include at most 768
+serialized UTF-8 bytes per log excerpt. Tighter contexts may shorten or omit those excerpts. The model receives
+separate totals for Docker reads that succeeded, failed, or were skipped, and for collected logs whose text was
+visible, omitted, or empty. The public `logs` rows and retained evidence preserve the collection record.
 Host finalization retains collected evidence and omits the preceding unvalidated prose-only draft from its input.
 Up to 32 canonical `targets` allow optional narrowing, prioritizing groups of displayed members.
 A missing member group does not prove standalone ownership.

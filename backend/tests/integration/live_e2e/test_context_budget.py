@@ -8,7 +8,12 @@ import httpx
 import pytest
 
 from docksight.application.investigations.contracts import ContextHistory, ContextPair, SavedTurn
+from docksight.application.views.schemas import ContainerStatusCard
+from tests.integration.live_e2e.cases import Case, Language
+from tests.integration.live_e2e.checks import check_diagnosis, check_restart_recommendation
+from tests.integration.live_e2e.host_checks import check_host_log_limit_narrative
 from tests.integration.live_e2e.lab import ComposeLab
+from tests.integration.live_e2e.reports import report_path
 from tests.integration.live_e2e.server import live_api
 
 pytestmark = [pytest.mark.live, pytest.mark.docker]
@@ -42,7 +47,7 @@ def _seed_history(path: Path, identity: str) -> None:
 def _observe(
     api: httpx.Client,
     identity: str,
-    container_id: str,
+    container_id: str | None,
     query: str,
     revision: int,
 ) -> list[SavedTurn]:
@@ -56,7 +61,7 @@ def _observe(
             "submission_id": str(uuid4()),
             "expected_revision": revision,
             "query": query,
-            "target": {"kind": "container", "id": container_id, "name": "backend"},
+            "target": {"kind": "container", "id": container_id, "name": "backend"} if container_id else None,
         },
     )
     assert accepted.status_code == 202, accepted.text
@@ -110,3 +115,37 @@ def test_live_tight_context_keeps_follow_up(
         )[-1]
         assert follow_up.state == "completed", follow_up.error
         assert follow_up.answer and "ops-note-larch-17" in follow_up.answer.summary
+
+
+def test_live_host_overview_context(
+    lab: ComposeLab,
+    case: Case,
+    language: Language,
+    model_name: str,
+    model_endpoint: str,
+    artifacts: Path,
+) -> None:
+    """Observe the first host diagnosis, grounded Restart and provider usage through the saved-turn HTTP path."""
+    with live_api(lab, model_name, model_endpoint, context_length=16384) as api:
+        identity = str(uuid4())
+        created = api.post("/api/v1/investigations", json={"id": identity, "host": "e2e"})
+        assert created.status_code == 201, created.text
+        query = case.query(lab.project, "", language)
+        final = _observe(api, identity, None, query, 0)[-1]
+    report_path(artifacts, model_name, case, language, "saved-turn").write_text(
+        final.model_dump_json(indent=2), encoding="utf-8"
+    )
+    assert final.state == "completed", final.error
+    budget = final.context_budget
+    assert budget and budget.measurement == "provider" and budget.window_tokens == 16384
+    assert budget.used_tokens is not None and budget.used_tokens < budget.window_tokens
+    answer = final.answer
+    assert answer and answer.host_overview and answer.host_overview.total == 26
+    check_diagnosis(answer, lab, case, language)
+    check_host_log_limit_narrative(answer)
+    retry_target = lab.containers["bootstrap-retry"].id
+    check_restart_recommendation(answer, retry_target)
+    recommended = [
+        row.snapshot.id for row in answer.widgets if isinstance(row, ContainerStatusCard) and row.recommendation
+    ]
+    assert recommended == [retry_target], "Only the retryable container has evidence for a useful operation"

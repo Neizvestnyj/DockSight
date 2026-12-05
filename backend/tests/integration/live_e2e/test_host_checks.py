@@ -17,7 +17,7 @@ from docksight.domain.runtime import ContainerSnapshot, LogBatch, LogEntry
 from tests.fakes import snapshot
 from tests.integration.live_e2e.cases import Case
 from tests.integration.live_e2e.checks import check_answer
-from tests.integration.live_e2e.host_checks import check_host
+from tests.integration.live_e2e.host_checks import check_host, check_host_log_limit_narrative
 from tests.integration.live_e2e.lab import ComposeLab
 
 
@@ -126,6 +126,35 @@ def test_host_oracle_accepts_observed_membership_and_original_log_bytes(
         lab,
         lab.case,
     )
+
+
+def test_host_summary_accepts_unread_log_wording_with_a_russian_auxiliary(
+    host_observations: tuple[DiagnosisResponse, ComposeLab],
+) -> None:
+    answer, _ = host_observations
+    answer.summary = "Логи некоторых контейнеров не были собраны."
+    check_host_log_limit_narrative(answer)
+    answer.summary = "Некоторые контейнеры остановились. Логи показывают сбои запуска."
+    with pytest.raises(AssertionError):
+        check_host_log_limit_narrative(answer)
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "Only two workers stopped. The logs show a startup error.",
+        "The logs show that initialization failed.",
+        "Логи остановленного процесса не удалены.",
+        "Только два контейнера завершились. Логи показывают сбой запуска.",
+    ],
+)
+def test_host_summary_distinguishes_log_coverage_from_other_limits_and_startup_errors(
+    host_observations: tuple[DiagnosisResponse, ComposeLab], summary: str
+) -> None:
+    answer, _ = host_observations
+    answer.summary = summary
+    with pytest.raises(AssertionError):
+        check_host_log_limit_narrative(answer)
 
 
 @pytest.mark.parametrize("field", ["coverage", "reason", "name", "evidence"])

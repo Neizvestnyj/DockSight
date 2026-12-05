@@ -1,15 +1,25 @@
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
 from typing import Final, cast
 
+from pydantic import TypeAdapter
+
 from docksight.application.diagnostics.context import EvidenceContext
+from docksight.application.diagnostics.host import (
+    has_log_text,
+    model_log_coverage,
+    refresh_model_log_rows,
+    trim_host_result,
+    visible_log_ids,
+)
 from docksight.application.diagnostics.logs import fit_logs, log_data
 from docksight.application.ports.models import ModelMessage
 from docksight.domain.diagnostics import JsonObject, JsonValue
 from docksight.domain.runtime import LogBatch
 
 _LOG_BYTES: Final = (0, 1600, 768, 320, 256)
+_LOG_BATCH: Final = TypeAdapter(LogBatch)
 _OPAQUE_FIELDS: Final = frozenset({"data", "container_data"})
 _MEMBER_FIELDS: Final = frozenset({"members", "container_ids", "targets", "stacks", "logs"})
 _OBSERVATION_FIELDS: Final = frozenset({"observations", "containers"})
@@ -42,23 +52,75 @@ def project_evidence(
     level: int,
 ) -> tuple[tuple[ModelMessage, ...], frozenset[str]]:
     """Shorten only model tool results and return evidence with actual retained facts."""
-    results: dict[int, JsonObject] = {}
-    visible: set[str] = set()
-    for index, message in enumerate(messages):
-        if message.role != "tool":
-            continue
-        payload = cast(JsonObject, json.loads(message.content))
-        results[index] = _shorten_object(payload, context, level, set()) if level else payload
-        for row in _observation_rows(results[index]):
-            visible.update(_fact_ids(row))
-    eligible = visible.intersection(context.evidence)
+    original = {
+        index: cast(JsonObject, json.loads(message.content))
+        for index, message in enumerate(messages)
+        if message.role == "tool"
+    }
+    host_index = _refresh_latest_host(original, messages, context)
+    results = {
+        index: _shorten_object(payload, context, level, set()) if level else payload
+        for index, payload in original.items()
+    }
+    separators = (",", ":") if level else None
+    safe, eligible = _retained_results(results, context, host_index, separators)
     projected = list(messages)
-    for index, payload in results.items():
-        safe = _hide_unavailable_ids(payload, eligible)
-        separators = (",", ":") if level else None
-        content = json.dumps(safe, ensure_ascii=False, separators=separators)
+    for index, payload in safe.items():
+        content = json.dumps(payload, ensure_ascii=False, separators=separators)
         projected[index] = replace(messages[index], content=content)
     return tuple(projected), frozenset(eligible)
+
+
+def _refresh_latest_host(
+    results: dict[int, JsonObject], messages: Sequence[ModelMessage], context: EvidenceContext
+) -> int | None:
+    """Reconcile displayed log rows against the latest report before clipping member detail."""
+    report = context.host_overview
+    if report is None:
+        return None
+    for index in reversed(results):
+        overview = results[index].get("overview")
+        if (
+            messages[index].tool_name == "inspect_host"
+            and isinstance(overview, dict)
+            and overview.get("evidence_id") == report.evidence_id
+        ):
+            refresh_model_log_rows(overview, report)
+            return index
+    return None
+
+
+def _retained_results(
+    results: dict[int, JsonObject],
+    context: EvidenceContext,
+    host_index: int | None,
+    separators: tuple[str, str] | None,
+) -> tuple[dict[int, JsonObject], set[str]]:
+    """Resolve coverage and citations across the complete sequence, including subsequent tool reads."""
+    report = context.host_overview
+    while True:
+        eligible = _eligible_ids(results, context)
+        safe = {index: cast(JsonObject, _hide_unavailable_ids(payload, eligible)) for index, payload in results.items()}
+        if host_index is None or report is None:
+            return safe, eligible
+        overview = cast(JsonObject, safe[host_index]["overview"])
+        overview["log_coverage"] = model_log_coverage(
+            report, context, visible_log_ids(_tool_rows(safe.values()), context)
+        )
+        if not trim_host_result(results[host_index], safe[host_index], separators):
+            return safe, eligible
+
+
+def _eligible_ids(results: dict[int, JsonObject], context: EvidenceContext) -> set[str]:
+    """Keep only stored evidence whose facts remain in a projected tool result."""
+    visible = {ref for row in _tool_rows(results.values()) for ref in _fact_ids(row)}
+    return visible.intersection(context.evidence)
+
+
+def _tool_rows(results: Iterable[JsonObject]) -> Iterator[JsonObject]:
+    """Visit observation rows from all tool payloads in request order."""
+    for payload in results:
+        yield from _observation_rows(payload)
 
 
 def _observation_rows(value: JsonValue) -> Iterator[JsonObject]:
@@ -137,7 +199,7 @@ def _shorten_observation(row: JsonObject, context: EvidenceContext, level: int, 
         return
     logs = context.logs.get(identity)
     if logs is not None:
-        _shorten_log(row, identity, logs, level, retained)
+        _shorten_log(row, identity, _LOG_BATCH.validate_python(data), logs, level, retained)
     elif level >= 3 and identity in context.evidence:
         row["data"] = _compact_data(data, context, identity, level, retained)
         if row["data"] != data:
@@ -176,19 +238,30 @@ def _environment_facts(data: JsonObject, level: int) -> JsonObject:
     return {"variables": visible}
 
 
-def _shorten_log(row: JsonObject, identity: str, logs: LogBatch, level: int, retained: set[str]) -> None:
-    """Keep the latest available log text and mark any source omitted by preflight."""
-    source = LogBatch(logs.entries[-1:], logs.truncated or len(logs.entries) > 1) if level == 4 else logs
+def _shorten_log(
+    row: JsonObject, identity: str, offered: LogBatch, archived: LogBatch, level: int, retained: set[str]
+) -> None:
+    """Shorten only the offered excerpt and reserve the tightest sample for readable text."""
+    source = _latest_log_line(offered) if level == 4 else offered
     clipped = fit_logs(source, _LOG_BYTES[level])
-    if logs.entries and (not clipped.entries or (level == 4 and retained and identity not in retained)):
+    readable = has_log_text(clipped)
+    quota_used = level == 4 and bool(retained) and identity not in retained
+    if has_log_text(archived) and (not readable or quota_used):
         row.pop("data")
         row.pop("evidence_id")
         row["log_projection"] = "context_omitted"
         return
-    retained.add(identity)
+    if readable:
+        retained.add(identity)
     row["data"] = log_data(clipped)
-    if clipped != logs:
+    if clipped != offered:
         row["log_projection"] = "context_shortened"
+
+
+def _latest_log_line(logs: LogBatch) -> LogBatch:
+    """Select the latest readable line without misclassifying a successfully empty log."""
+    last = next((entry for entry in reversed(logs.entries) if entry.message.strip()), None)
+    return LogBatch((last,), logs.truncated or len(logs.entries) > 1) if last is not None else logs
 
 
 def _hide_unavailable_ids(value: JsonValue, eligible: set[str]) -> JsonValue:

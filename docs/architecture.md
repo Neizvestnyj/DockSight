@@ -56,6 +56,9 @@ contracts. The composition root may import both to construct the application.
 - Scope discovery supplies observed Compose/Swarm identities to the model tool loop.
 - Broad incident questions collect a bounded local-host overview before model exploration. Counts, member state,
   collection limits, and fact cards belong to the server. A model cannot replace the overview with a group chooser.
+  The four automatic log attempts rotate among projects and ungrouped containers within each severity rank.
+  Host tool excerpts are bounded separately from archived logs. Model coverage counts distinguish Docker read outcomes
+  from readable log excerpts retained across the actual tool results for the current model request.
 - Narrowing to a group or exact container starts an explicitly scoped turn with fresh observations.
 - Ambiguous names save an `awaiting_selection` turn with validated candidates. A clarification names that parent and
   its revision. The server accepts one exact candidate and retains the original question.
