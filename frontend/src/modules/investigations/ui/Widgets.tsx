@@ -1,11 +1,10 @@
-import feedbackStyles from '../../../shared/ui/Feedback.module.css';
 import controlStyles from '../../../shared/ui/Controls.module.css';
 import { isMessageKey } from '../../../shared/i18n/messages';
 import { useLocale } from '../../../shared/i18n/locale';
 import { useId, useState } from 'react';
 import { ArrowUpRight, ChevronDown, FileText, Layers, LockKeyhole, Terminal, Box } from 'lucide-react';
 import type { Action, Evidence, Widget } from '../../../shared/contracts/contracts';
-import { HealthFact, Status } from '../../../shared/ui/ui';
+import { ExitCodeFact, HealthFact, Status } from '../../../shared/ui/ui';
 import { bytes, utc } from '../../../shared/lib/format';
 import { EnvironmentContent, LogContent } from '../../runtime/presentation';
 import { CardActions } from '../../actions';
@@ -143,18 +142,7 @@ export function WidgetCard({
               last_healthcheck={widget.snapshot.last_healthcheck}
             />
             <dl className={factStyles['fact-strip']}>
-              <div>
-                <dt>{t('Exit code')}</dt>
-                <dd
-                  className={
-                    widget.snapshot.state === 'exited' && widget.snapshot.exit_code !== 0
-                      ? `negative ${feedbackStyles['negative']}`
-                      : undefined
-                  }
-                >
-                  {widget.snapshot.exit_code}
-                </dd>
-              </div>
+              <ExitCodeFact state={widget.snapshot.state} exit_code={widget.snapshot.exit_code} />
               <div>
                 <dt>{t('OOM killed')}</dt>
                 <dd>{t(widget.snapshot.oom_killed ? 'Yes' : 'No')}</dd>

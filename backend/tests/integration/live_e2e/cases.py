@@ -40,6 +40,11 @@ class Case:
                 "ru": f"Что случилось \u0441 контейнером {container_id}?",
                 "en": f"What happened to container {container_id}?",
             }[language]
+        if self.name == "running-no-healthcheck":
+            return {
+                "ru": f"Каково текущее состояние контейнера {container_id}?",
+                "en": f"What is the current condition of container {container_id}?",
+            }[language]
         if language == "ru":
             return (
                 f"Проверь контейнер {container_id}. Объясни, что случилось и что пока неизвестно. "
@@ -114,12 +119,13 @@ CASES: Final = (
     ),
     Case("oom", ("oom",), causal_profile="oom", production_limits=True),
     Case("crash-loop", ("crash",)),
-    Case("retryable-startup", ("bootstrap-retry",)),
+    Case("retryable-startup", ("bootstrap-retry",), causal_profile="retryable_startup"),
     Case("truncated-logs", ("logs",)),
     Case("unknown-exit", ("unknown",), causal_profile="unknown_exit", production_limits=True),
     Case("clean-shutdown", ("clean-shutdown",), causal_profile="clean_shutdown", production_limits=True),
     Case("unhealthy", ("unhealthy",), causal_profile="running_unhealthy", production_limits=True),
     Case("running-history", ("database-current",), causal_profile="running_history", production_limits=True),
+    Case("running-no-healthcheck", ("quiet",), causal_profile="running_no_healthcheck", production_limits=True),
 )
 
 SUITES: Final = {
@@ -129,6 +135,8 @@ SUITES: Final = {
         "clean-shutdown",
         "unhealthy",
         "running-history",
+        "running-no-healthcheck",
+        "retryable-startup",
         "compose-follow-up-noisy",
         "compose-follow-up-shutdown",
     ),

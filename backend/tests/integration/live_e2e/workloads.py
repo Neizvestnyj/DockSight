@@ -24,7 +24,7 @@ def is_ready(name: str, row: Container) -> bool:
         return state["Status"] == "exited"
     if name == "crash":
         return row.attrs["RestartCount"] >= 2
-    if name in {"logs", "database", "database-current"}:
+    if name in {"logs", "database", "database-current", "quiet"}:
         return state["Status"] == "running" and row.exec_run(["test", "-f", "/tmp/ready"]).exit_code == 0
     return state.get("Health", {}).get("Status") == ("unhealthy" if name == "unhealthy" else "healthy")
 

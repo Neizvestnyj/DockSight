@@ -74,6 +74,11 @@ services:
   database-current:
     <<: *worker
     command: [database-current]
+  quiet:
+    <<: *worker
+    command: [quiet]
+    healthcheck:
+      disable: true
   unhealthy:
     <<: *worker
     command: [unhealthy]

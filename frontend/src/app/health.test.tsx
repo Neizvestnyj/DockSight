@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderDemoApp } from '../../test-utils/demo';
 import { containerSchema, stackSchema, type Container } from '../shared/contracts/contracts';
@@ -140,11 +140,54 @@ describe('container health observations', async () => {
   it.each([0, 1])('distinguishes exit code %s from a neutral exited process', (exit_code) => {
     renderCard(null, true, 'en', { state: 'exited', exit_code });
     expect(screen.getByText('exited', { exact: true })).toHaveClass('neutral');
-    const exit = screen.getByText('Exit code').nextElementSibling;
+    const exit = screen.getByText('Exit code').closest('dt')?.nextElementSibling;
     expect(exit).toHaveTextContent(String(exit_code));
     if (exit_code) expect(exit).toHaveClass('negative');
     else expect(exit).not.toHaveClass('negative');
     expect(screen.getByText('Last healthcheck').nextElementSibling).toHaveTextContent('Not reported');
+  });
+
+  it('explains exit code 2 from the status card on hover and keyboard focus', async () => {
+    renderCard(null, true, 'en', { state: 'exited', exit_code: 2 });
+    const trigger = screen.getByRole('button', { name: 'About exit codes' });
+    expect(screen.queryByRole('tooltip', { hidden: true })).not.toBeInTheDocument();
+    fireEvent.mouseEnter(trigger);
+    // jsdom does not expose native popovers as visible to accessibility role queries.
+    expect(await screen.findByRole('tooltip', { hidden: true })).toHaveTextContent(
+      /0 indicates successful completion.*nonzero/i,
+    );
+    fireEvent.keyDown(trigger, { key: 'Escape' });
+    expect(screen.queryByRole('tooltip', { hidden: true })).not.toBeInTheDocument();
+    act(() => trigger.focus());
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAccessibleDescription(/nonzero.*unsuccessful/i);
+  });
+
+  it('shows localized exit guidance only for an exited process', async () => {
+    const { unmount } = renderCard(null, true, 'ru', { state: 'running', exit_code: 0 });
+    expect(screen.queryByRole('button', { name: 'О кодах выхода' })).not.toBeInTheDocument();
+    unmount();
+    renderCard(null, true, 'ru', { state: 'exited', exit_code: 2 });
+    fireEvent.click(screen.getByRole('button', { name: 'О кодах выхода' }));
+    expect(await screen.findByRole('tooltip', { hidden: true })).toHaveTextContent(
+      /успешное завершение.*ненулевой код/i,
+    );
+  });
+
+  it('opens exit code guidance in the direct container facts when tapped', async () => {
+    const snapshot = {
+      ...demoContainer(2, 'demo-eu', '2026-10-27T12:00:00Z'),
+      state: 'exited' as const,
+      exit_code: 2,
+    };
+    vi.spyOn(DemoClient.prototype, 'containers').mockResolvedValue([snapshot]);
+    vi.spyOn(DemoClient.prototype, 'container').mockResolvedValue(snapshot);
+    await renderDemoApp();
+    fireEvent.click(await screen.findByTitle(snapshot.name));
+    const trigger = await screen.findByRole('button', { name: 'About exit codes' });
+    expect(screen.queryByRole('tooltip', { hidden: true })).not.toBeInTheDocument();
+    fireEvent.click(trigger);
+    expect(await screen.findByRole('tooltip', { hidden: true })).toHaveTextContent(/nonzero.*unsuccessful/i);
   });
 
   it('shows the same running unhealthy observation in inventory and direct container facts', async () => {

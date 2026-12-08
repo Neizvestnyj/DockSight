@@ -80,6 +80,26 @@ def test_finalization_keeps_english_questions_in_english() -> None:
     assert "in English" in final_prompt("What happened to infra?")
 
 
+def test_finalization_explains_stopped_process_codes_separately_from_probe_results() -> None:
+    prompt = final_prompt("Why did the container stop?")
+    assert "give the exact process exit code" in prompt
+    assert "A nonzero code reports unsuccessful termination" in prompt
+    assert "Use the exit reason when observations establish it" in prompt
+    assert "Keep probe exits separate from process exits" in prompt
+    assert "For a running process, omit exit_code from the diagnosis" in prompt
+    assert "Do not suggest a specific cause from the number alone" in prompt
+
+
+def test_finalization_keeps_unreported_health_neutral() -> None:
+    prompt = final_prompt("Is the container running?")
+    assert "Missing probe data is neutral" in prompt
+    assert "Claim the healthcheck is unconfigured only when configuration is observed" in prompt
+    assert "No healthcheck result was reported" in prompt
+    assert 'return "cause": null' in prompt
+    assert "Report liveness in summary only" in prompt
+    assert "Keep action and action_reason null when the observations justify no action" in prompt
+
+
 def test_initial_diagnosis_recommends_operations_only_with_current_target_evidence() -> None:
     prompt = final_prompt("What happened?")
     assert "even on the initial broad or scoped question" in prompt

@@ -107,27 +107,27 @@ Previous turn summaries are context only; collect fresh evidence for this turn.
 
 CAUSAL_GUIDANCE: Final = """Use the latest lifecycle observations to explain this turn's selected target.
 Earlier project conclusions do not establish the current container's condition or a causal link.
-Use lifecycle observations, not historical request errors, to explain a container's termination.
-Exit code 0 with an orderly shutdown is not evidence of a crash caused by preceding application errors.
-If the shutdown initiator or a cross-service causal link is not observed, keep it unknown instead of guessing.
-For a stopped container, lead with the observed exit or shutdown; request errors are separate log findings.
-Explicitly say the shutdown initiator and reason are unknown unless collected evidence establishes them.
-Unknown SQL inputs do not substitute for the unknown reason the process stopped.
-Exit 137 with OOMKilled=false establishes neither OOM nor SIGKILL; preserve the unknown termination reason.
-A program can explicitly exit with code 137 without receiving any signal. Do not turn the conventional
-128+signal interpretation into an observed event. Unknown questions must not presuppose a SIGKILL or forced kill
-that was never observed; ask what caused the exit instead. An OOMKilled=true observation does establish an OOM kill.
-For a running unhealthy container, report both facts. A failed probe does not mean the process stopped,
-and its root cause stays unknown unless supporting evidence establishes it. Recommend investigation without
-claiming a restart will fix an unknown cause. Apply these boundaries to summary, cause, unknowns, and action reasons.
-When health is null, no healthcheck result is reported. Do not call that container or service healthy;
-running establishes only process liveness, including when the operator asks whether a dependency is stopped.
-Before returning, check that unknowns explicitly preserves an unobserved stop initiator or reason,
-even when the application errors themselves have an explanation."""
+
+When diagnosing a specific stopped container, give the exact process exit code and explain the outcome in summary.
+Code 0 indicates successful termination. A nonzero code reports unsuccessful termination by convention.
+Use the exit reason when observations establish it. Otherwise state explicitly that the reason is unknown.
+Do not suggest a specific cause from the number alone, even as a guess or a question. OOMKilled=true establishes
+an OOM kill. OOMKilled=false does not identify why a process ended. An orderly shutdown and earlier application
+errors are separate observations. Receiving a shutdown request does not reveal who sent it. Preserve an unknown
+initiator separately from application errors in summary or cause.unknowns. Keep unobserved cross-service links open.
+
+Keep probe exits separate from process exits. For a running process, omit exit_code from the diagnosis.
+For a running unhealthy container, report both facts and the failed probe result. Keep the underlying cause unknown
+unless supported by separate evidence. Recommend investigation without claiming Restart will fix an unknown cause.
+When health is null, describe it as "No healthcheck result was reported" in the operator's language.
+Missing probe data is neutral. It establishes neither service health nor an incident.
+Claim the healthcheck is unconfigured only when configuration is observed."""
 
 FINAL_PROMPT: Final = """Return the final diagnosis using the supplied JSON schema.
 Use only evidence IDs collected in this turn. Keep the summary short and state
-what the evidence supports. Set uncertain=true if the cause is not established.
+what the evidence supports. Set uncertain=true for a material unknown in an observed incident.
+If the selected container is running and the observations establish no incident, return "cause": null.
+Report liveness in summary only. Keep action and action_reason null when the observations justify no action.
 Every evidence_ids item must be an ID from the current evidence catalog, never a log quotation or an error message.
 When evidence identifies the immediate failure, provide cause.immediate with
 its evidence_ids. Separate cause.underlying from cause.unknowns: a refused

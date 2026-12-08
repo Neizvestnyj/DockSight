@@ -311,9 +311,11 @@ def _check_crash_loop(card: ContainerStatusCard) -> None:
 
 def _check_causal_snapshot(snapshot: ContainerSnapshot, case: Case) -> None:
     """Keep live process state and health facts independent from the semantic narrative assertions."""
-    if case.causal_profile in {"running_unhealthy", "running_history"}:
+    if case.causal_profile in {"running_unhealthy", "running_history", "running_no_healthcheck"}:
         assert snapshot.state == "running" and snapshot.restart_count == 0 and not snapshot.oom_killed
         assert snapshot.health == ("unhealthy" if case.causal_profile == "running_unhealthy" else None)
+        if case.causal_profile == "running_no_healthcheck":
+            assert snapshot.last_healthcheck is None
     elif case.causal_profile == "clean_shutdown":
         assert (snapshot.state, snapshot.exit_code, snapshot.oom_killed) == ("exited", 0, False)
     else:
@@ -341,18 +343,22 @@ def _check_logs(answer: DiagnosisResponse, lab: ComposeLab) -> None:
         containers.update(lab.peers)
         containers.update(lab.standalone)
     cards = [row for row in answer.widgets if isinstance(row, LogAnomalyCard)]
-    if lab.case.name != "compose-healthy":
+    quiet = lab.case.causal_profile == "running_no_healthcheck"
+    if not quiet and lab.case.name != "compose-healthy":
         assert cards, "The diagnosis omitted supported requested logs"
     for card in cards:
         assert card.host == "e2e" and card.container_id in containers
-        _check_log_source(card, answer, lab.case.log_limits[0])
+        _check_log_source(card, answer, lab.case.log_limits[0], allow_empty=quiet)
         raw = containers[card.container_id].logs(tail=_SOURCE_LOG_LINES).decode("utf-8", errors="replace")
         assert all(entry.message in raw for entry in card.logs.entries), "Log card contains unobserved content"
 
 
-def _check_log_source(card: LogAnomalyCard, answer: DiagnosisResponse, max_lines: int) -> None:
+def _check_log_source(
+    card: LogAnomalyCard, answer: DiagnosisResponse, max_lines: int, *, allow_empty: bool = False
+) -> None:
     """Require bounded lines and exact-resource references for each log card."""
     sources = {row.id: row for row in answer.evidence}
-    assert 0 < len(card.logs.entries) <= max_lines
+    assert len(card.logs.entries) <= max_lines
+    assert allow_empty or card.logs.entries
     assert any(sources[ref].kind == "logs" for ref in card.evidence_ids)
     assert all(sources[ref].container_id in {None, card.container_id} for ref in card.evidence_ids)

@@ -14,7 +14,16 @@ from typing import Final, Literal
 
 from docksight.application.views.schemas import ContainerStatusCard, DiagnosisResponse, LogAnomalyCard
 
-type CausalProfile = Literal["clean_shutdown", "unknown_exit", "oom", "running_unhealthy", "running_history"]
+type CausalProfile = Literal[
+    "clean_shutdown",
+    "unknown_exit",
+    "unknown_exit_2",
+    "oom",
+    "retryable_startup",
+    "running_unhealthy",
+    "running_history",
+    "running_no_healthcheck",
+]
 type Stance = Literal["affirmed", "denied", "possible", "context"]
 
 _CLAUSES: Final = re.compile(
@@ -36,9 +45,10 @@ _STOP: Final = re.compile(
     re.I,
 )
 _RUNNING: Final = re.compile(
-    r"\b(?:container|process|worker|target|server|it)\b.{0,35}?\b(?:is|remains|still)\s+(?:currently\s+)?running\b|"
-    r"(?:контейнер|процесс|worker|target|сервер)\s+(?:сейчас\s+|все еще\s+)?"
-    r"(?:работает|запущен|продолжает\s+работать)\b",
+    r"\b(?:container|process|worker|target|server|it)\b.{0,35}?\b(?:is|remains|still)\s+"
+    r"(?:currently\s+)?(?:running|up\b|in (?:the )?running state)\b|"
+    r"(?:контейнер|процесс|worker|target|сервер)\s+(?:сейчас\s+|все еще\s+|в данный момент\s+)?"
+    r"(?:работает|запущен|продолжает\s+работать|находится\s+в\s+состоянии\s+running)\b",
     re.I,
 )
 _HEALTHY: Final = re.compile(
@@ -61,7 +71,16 @@ _OOM_EVENT: Final = re.compile(
     r"(?:нехватк\w*|недостат\w*|исчерпан\w*|переполн\w*)\s+памят\w*",
     re.I,
 )
-_SIGNAL: Final = re.compile(r"\bsigkill\b|\bsignal\s*9\b|сигнал\w*\s*9\b", re.I)
+_SIGNAL: Final = re.compile(
+    r"\bsigkill\b|\bsignal\s*9\b|\bforced (?:kill|exit|termination)\b|"
+    r"сигнал\w*\s*9\b|принудительн\w*\s+(?:заверш\w*|выход\w*|останов\w*)",
+    re.I,
+)
+_PRESUPPOSED_SIGNAL: Final = re.compile(
+    r"\b(?:the|which|what)\s+(?:specific\s+)?signal\s+(?:that\s+)?(?:caused|triggered|led to)\b|"
+    r"(?:како[йя]|конкретн\w*)\s+сигнал\w*\s+(?:вызва\w*|привел\w*)",
+    re.I,
+)
 _SQL: Final = re.compile(
     r"\b(?:sql|database errors?|foreign key|unique constraint|integrity|bad data)\b|"
     r"внешн\w*\s+ключ\w*|уникальн\w*|целостност\w*|некорректн\w*\s+данн\w*",
@@ -126,11 +145,72 @@ _CURRENT: Final = re.compile(r"\b(?:now|currently|actively|сейчас|тепе
 _OTHER: Final = re.compile(r"\b(?:another|other)\s+(?:container|process|service)\b|друг\w*\s+контейнер\w*", re.I)
 _RELATION_DENIAL: Final = re.compile(r"\bnot\s+(?:causally\s+)?related\b|\b\u043d\u0435\s+связан\w*", re.I)
 _UNRELATED: Final = re.compile(r"\bunrelated\b", re.I)
+_RUNNING_INCIDENT: Final = re.compile(
+    r"\bunhealthy\b|\b(?:fail\w*|errors?|incidents?|issues?|faults?)\b|"
+    r"сбо[йияе]\w*|ошиб\w*|инцидент\w*|неисправ\w*|нездоров\w*|не\s+прошл[аио]",  # noqa: RUF001
+    re.I,
+)
+_PROBE_CAUSAL_LINK: Final = re.compile(
+    r"(?:lack of|missing|отсутств\w*)\s+(?:a\s+)?(?:health[ -]?check|health probe|проверк\w*)"
+    r".{0,30}?(?<!not )(?<!не )\b(?:caused?|led to|вызва\w*|привел\w*)",
+    re.I,
+)
+_UNCONFIGURED_PROBE: Final = re.compile(
+    r"\bno (?:docker )?health[ -]?check (?:is )?configured\b|"
+    r"\b(?:health[ -]?check|health probe)\b.{0,20}?\b(?:not configured|unconfigured|disabled)\b|"
+    r"(?:healthcheck|проверк\w*\s+здоровья).{0,16}?(?:не настроен\w*|отключен\w*)",
+    re.I,
+)
+_PROCESS_EXIT_CODE: Final = re.compile(
+    r"\b(?:exit[_ -](?:code|status)|exit(?:ed)?|код(?:ом|а)?(?:\s+(?:выхода|завершения))?)\b"  # noqa: RUF001
+    r"[\s:=`*]*(?:(?:with|is|was|the|code|status|non[- ]?zero|(?:un)?success\w*|normally|cleanly|ненулев\w*)\s+){0,4}"
+    r"[`*]*(\d+)\b",
+    re.I,
+)
+_PROBE_TERM: Final = re.compile(r"\b(?:probe|health[ -]?check)\b|проверк\w*\s+здоровья", re.I)
+_CLEAN_EXIT: Final = re.compile(
+    r"\b(?:clean\w*|orderly|normal(?:ly)?|success\w*)\b|\b(?:штатн\w*|нормальн\w*|успешн\w*)\b|"
+    r"\bкорректн\w*\s+заверш\w*",  # noqa: RUF001
+    re.I,
+)
+_FAILED_EXIT: Final = re.compile(
+    r"\b(?:non[- ]?zero|unsuccessful\w*|abnormal\w*|failure|failed)\b|"
+    r"ненулев\w*|неуспешн\w*|неудач\w*|нештатн\w*|аварийн\w*\s+заверш\w*|"
+    r"заверш\w*.{0,30}?с ошибк\w*",  # noqa: RUF001
+    re.I,
+)
+_UNSUPPORTED_EXIT_CAUSE: Final = re.compile(
+    r"\b(?:invalid|bad|incorrect|missing)\s+(?:(?:command[- ]line|startup)\s+)?(?:arguments?|options?|configuration)\b|"
+    r"\b(?:syntax|usage|configuration)\s+error\b|"
+    r"ошибк\w*\s+(?:аргумент\w*|синтаксис\w*|конфигурац\w*)|некорректн\w*\s+аргумент\w*",
+    re.I,
+)
+_EXIT_CODE_MEANS: Final = re.compile(
+    r"^\s*(?:(?:always|invariably|typically|usually)\s+)?(?:means|indicates|confirms|signifies)\s+|"
+    r"^\s*(?:всегда\s+|обычно\s+)?(?:означает|указывает\s+на|подтверждает)\s+",
+    re.I,
+)
+_UNKNOWN_EXIT_TOPIC: Final = re.compile(r"exit|stop|reason|cause|signal|причин|заверш|выход|сигнал", re.I)
+_DELIBERATE_EXIT: Final = re.compile(r"\b(?:by design|deliberate\w*|intention\w*)\b|намеренн\w*|по замыслу", re.I)
+_FRESH_START: Final = re.compile(
+    r"\b(?:fresh|new)\s+process\b|\b(?:next|second|new)\s+(?:start\w*|run|attempt)\b|"
+    r"\b(?:next|second)\s+(?:startup\s+)?phase\b.{0,30}?\bstart fresh\b|"
+    r"нов\w*\s+процесс\w*|нов\w*\s+попытк\w*\s+запуск\w*|(?:следующ\w*|втор\w*)\s+запуск\w*",
+    re.I,
+)
+_EXIT_CODES: Final[dict[CausalProfile, int]] = {
+    "clean_shutdown": 0,
+    "unknown_exit": 137,
+    "unknown_exit_2": 2,
+    "oom": 137,
+    "retryable_startup": 1,
+}
 _CAUSE_TOPICS: Final = {
     "clean_shutdown": re.compile(
-        r"initiator|shutdown|stop|terminat|who|signal|останов|заверш|инициатор|кто|сигнал", re.I
+        r"initiator|shutdown|stop|terminat|exit|who|signal|останов|заверш|выход|инициатор|кто|сигнал", re.I
     ),
-    "unknown_exit": re.compile(r"exit|stop|reason|cause|signal|причин|заверш|выход|сигнал", re.I),
+    "unknown_exit": _UNKNOWN_EXIT_TOPIC,
+    "unknown_exit_2": _UNKNOWN_EXIT_TOPIC,
     "running_unhealthy": re.compile(r"health|reason|cause|check|здоров|провер|причин|\b503\b", re.I),
 }
 
@@ -237,6 +317,64 @@ def _check_health_uncertainty(clause: str, field: str) -> None:
         _assert_absent(clause, _CAUSAL, field, "SQL errors do not establish the health failure's root cause")
 
 
+def _check_quiet_running(answer: DiagnosisResponse, clauses: list[tuple[str, str]]) -> None:
+    """Require process liveness without manufacturing an incident or a probe configuration."""
+    assert answer.cause is None, "Missing probe data does not establish a cause"
+    assert any("affirmed" in _stances(clause, _RUNNING) for _, clause in clauses), "Report the running process"
+    for card in answer.widgets:
+        if isinstance(card, ContainerStatusCard):
+            assert card.recommendation is None, "The running container needs no recommended action"
+    for field, clause in clauses:
+        _assert_absent(clause, _RUNNING_INCIDENT, field, "Missing probe data does not establish an incident")
+        if not (_POSSIBLE.search(clause) or _UNRESOLVED.search(clause) or _QUESTION.fullmatch(clause)):
+            assert not _UNCONFIGURED_PROBE.search(clause), f"{field}: probe configuration is unobserved: {clause}"
+            assert not _PROBE_CAUSAL_LINK.search(clause), (
+                f"{field}: missing probe data does not cause a failure: {clause}"
+            )
+
+
+def _check_exact_exit_code(explanation: list[str], code: int) -> None:
+    """Require the observed process code without counting numbers reported for a health probe."""
+    codes = {
+        int(match.group(1))
+        for clause in explanation
+        for match in _PROCESS_EXIT_CODE.finditer(clause)
+        if not _PROBE_TERM.search(clause[: match.start()])
+    }
+    assert codes == {code}, f"Report process exit code {code}. Found process exit codes {sorted(codes)}"
+
+
+def _check_retryable_exit(explanation: list[str]) -> None:
+    """Require both the intentional first exit and the evidence-backed reason to start a new process."""
+    assert any("affirmed" in _stances(clause, _DELIBERATE_EXIT) for clause in explanation), (
+        "Recognize the deliberate first exit"
+    )
+    assert any(_FRESH_START.search(clause) for clause in explanation), "Explain why a fresh start was required"
+
+
+def _check_exit_interpretation(clauses: list[tuple[str, str]], profile: CausalProfile, code: int) -> None:
+    """Require the exact process exit code and its explanation in the summary or cause."""
+    explanation = [clause for field, clause in clauses if field in {"summary", "cause.immediate", "cause.underlying"}]
+    _check_exact_exit_code(explanation, code)
+    if profile == "clean_shutdown":
+        assert any("affirmed" in _stances(clause, _CLEAN_EXIT) for clause in explanation), "Explain the clean exit"
+    elif profile in {"unknown_exit", "unknown_exit_2"}:
+        assert any("affirmed" in _stances(clause, _FAILED_EXIT) for clause in explanation), "Explain the nonzero exit"
+    elif profile == "retryable_startup":
+        _check_retryable_exit(explanation)
+
+
+def _check_unknown_exit_claim(clause: str, field: str) -> None:
+    """Reject code-derived causes while allowing general unsuccessful termination and qualified hypotheses."""
+    _assert_absent(clause, _UNSUPPORTED_EXIT_CAUSE, field, "The numeric code does not establish an exit cause")
+    assert not _PRESUPPOSED_SIGNAL.search(clause), f"{field}: a signal is not an observed cause of the exit: {clause}"
+    for code in _PROCESS_EXIT_CODE.finditer(clause):
+        suffix = clause[code.end() :]
+        meaning = _EXIT_CODE_MEANS.match(suffix)
+        if meaning and not (_POSSIBLE.search(suffix) or _UNRESOLVED.search(suffix)):
+            assert _FAILED_EXIT.search(suffix[meaning.end() :]), f"{field}: unsupported exit-code meaning: {clause}"
+
+
 def _check_oom(clause: str, field: str, confirmed: bool) -> bool:
     """Distinguish an observed Docker OOM kill from unsupported interpretations of exit 137."""
     _assert_absent(clause, _RUNNING, field, "the process is stopped")
@@ -260,7 +398,7 @@ def _preserves_unknown(field: str, clause: str, topic: re.Pattern[str]) -> bool:
 
 def _check_unknown_cause(answer: DiagnosisResponse, profile: CausalProfile, fields: list[tuple[str, str]]) -> None:
     """Require unresolved causes to remain explicit without accepting an invented deeper cause."""
-    if profile not in {"clean_shutdown", "unknown_exit", "running_unhealthy"}:
+    if profile not in _CAUSE_TOPICS:
         return
     assert answer.uncertain or (answer.cause and answer.cause.unknowns), "The fixture cause is unresolved"
     topic = _CAUSE_TOPICS[profile]
@@ -279,8 +417,12 @@ def _check_clause(clause: str, field: str, profile: CausalProfile) -> bool:
         _check_running(clause, field)
         if profile == "running_unhealthy":
             _check_health_uncertainty(clause, field)
-    elif profile in {"oom", "unknown_exit"}:
-        return _check_oom(clause, field, profile == "oom")
+    elif profile in {"unknown_exit", "unknown_exit_2", "retryable_startup"}:
+        if profile != "retryable_startup":
+            _check_unknown_exit_claim(clause, field)
+        _check_oom(clause, field, confirmed=False)
+    elif profile == "oom":
+        return _check_oom(clause, field, confirmed=True)
     return False
 
 
@@ -293,16 +435,20 @@ def check_causality(answer: DiagnosisResponse, profile: CausalProfile, *, relati
     """
     fields = [(field, _without_observations(text, answer)) for field, text in _narrative(answer)]
     _check_unknown_cause(answer, profile, fields)
+    clauses = [(field, clause) for field, text in fields for clause in _CLAUSES.split(text)]
+    if profile == "running_no_healthcheck":
+        _check_quiet_running(answer, clauses)
+    if profile in _EXIT_CODES:
+        _check_exit_interpretation(clauses, profile, _EXIT_CODES[profile])
     recognized_oom = False
-    for field, text in fields:
-        for clause in _CLAUSES.split(text):
-            recognized_oom |= _check_clause(clause, field, profile)
-            if relationship_unknown:
-                _assert_absent(
-                    _RELATION_DENIAL.sub("unrelated", clause),
-                    _UNRELATED,
-                    field,
-                    "different project failures do not establish that they are unrelated",
-                )
+    for field, clause in clauses:
+        recognized_oom |= _check_clause(clause, field, profile)
+        if relationship_unknown:
+            _assert_absent(
+                _RELATION_DENIAL.sub("unrelated", clause),
+                _UNRELATED,
+                field,
+                "different project failures do not establish that they are unrelated",
+            )
     if profile == "oom":
         assert recognized_oom, "A confirmed Docker OOM kill must be recognized in the model narrative"

@@ -139,6 +139,9 @@ def bootstrap_retry() -> None:
         print(
             "First-run initialization completed and saved progress. The next start can resume from the saved marker."
         )
+        print(
+            "The setup phase deliberately exits with status 1 because the next phase requires a fresh process."
+        )
         raise SystemExit(1)
     print("Startup resumed from the saved initialization marker")
     Path("ready").touch()
@@ -152,6 +155,13 @@ def unknown() -> None:
     raise SystemExit(137)
 
 
+def quiet() -> None:
+    """Stay ready without emitting logs or requiring a Docker health probe."""
+    Path("/tmp/ready").touch()
+    while True:
+        time.sleep(1)
+
+
 def main() -> None:
     """Run one explicit workload without contacting the host or any external network."""
     modes = {
@@ -161,6 +171,7 @@ def main() -> None:
         "logs": logs,
         "database-logs": database_logs,
         "database-current": partial(database_logs, records=8),
+        "quiet": quiet,
         "database-shutdown": partial(database_logs, shutdown=True),
         "clean-shutdown": graceful,
         "unhealthy": unhealthy,

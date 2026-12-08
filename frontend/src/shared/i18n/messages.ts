@@ -589,6 +589,9 @@ const russian = {
   'View {name} source': 'Источник: {name}',
   Source: 'Источник',
   'Exit code': 'Код выхода',
+  'About exit codes': 'О кодах выхода',
+  'By convention, code 0 indicates successful completion and a nonzero code indicates an unsuccessful exit. The specific meaning depends on the program.':
+    'Как правило, код 0 означает успешное завершение, а ненулевой код — неуспешное. Точное значение кода зависит от программы.',
   'OOM killed': 'Убит из-за OOM',
   Yes: 'Да',
   No: 'Нет',
