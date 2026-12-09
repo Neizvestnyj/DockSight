@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 from pydantic import ValidationError
 
+from docksight.application.diagnostics.debug_trace import DebugCaptures, DebugPreview
 from docksight.application.events import TurnEvent
 from docksight.application.investigations.contracts import (
     AcceptedTurn,
@@ -40,10 +41,13 @@ class TurnRunner:
         factory: DiagnosticFactory,
         redactor: Redactor,
         shutdown_timeout: float = 5,
+        *,
+        model_debug_trace: bool = False,
     ) -> None:
         """Retain tasks through commit, registration, persistence, and shutdown cleanup."""
         self.investigations, self.turns, self.factory, self.redactor = investigations, turns, factory, redactor
         self.shutdown_timeout = shutdown_timeout
+        self.debug = DebugCaptures(model_debug_trace)
         self._admissions: set[asyncio.Task[AcceptedTurn]] = set()
         self._jobs: dict[str, asyncio.Task[None]] = {}
         self._pending: dict[str, tuple[SavedTurn, DiagnosticLease]] = {}
@@ -56,11 +60,13 @@ class TurnRunner:
         self._closed = False
         self._healthy = True
 
-    async def submit(self, actor: str, command: StartTurn, request_id: str) -> AcceptedTurn:
+    async def submit(
+        self, actor: str, command: StartTurn, request_id: str, *, debug_session: bytes | None = None
+    ) -> AcceptedTurn:
         """Retain a shielded owner before the first receipt lookup or acceptance write."""
         if self._closed or not self._healthy:
             raise StorageError()
-        task = asyncio.create_task(self._admit(actor, command.model_copy(deep=True), request_id))
+        task = asyncio.create_task(self._admit(actor, command.model_copy(deep=True), request_id, debug_session))
         self._admissions.add(task)
         task.add_done_callback(self._admission_done)
         return await asyncio.shield(task)
@@ -68,10 +74,12 @@ class TurnRunner:
     def _admission_done(self, task: asyncio.Task[AcceptedTurn]) -> None:
         """Retrieve detached request failures and remove only settled admission references."""
         self._admissions.discard(task)
-        if not task.cancelled():
-            task.exception()
+        if not task.cancelled() and isinstance(task.exception(), StorageError):
+            self.debug.clear()
 
-    async def _admit(self, actor: str, command: StartTurn, request_id: str) -> AcceptedTurn:
+    async def _admit(
+        self, actor: str, command: StartTurn, request_id: str, debug_session: bytes | None
+    ) -> AcceptedTurn:
         """Resolve replay first and own the entire acceptance-to-registration handoff."""
         digest = input_digest(command)
         prior = await self.turns.submission(actor, command.root.submission_id, digest)
@@ -101,8 +109,33 @@ class TurnRunner:
             return accepted
         self._pending[accepted.snapshot.id] = accepted.snapshot, lease
         self._actors[accepted.snapshot.id] = actor
+        self._attach_debug(accepted, command, debug_session)
         await self.start(accepted.snapshot.id)
         return accepted
+
+    def _attach_debug(self, accepted: AcceptedTurn, command: StartTurn, session: bytes | None) -> None:
+        """Offer capture only to the new question receipt before starting its worker."""
+        if self.debug_available and isinstance(command.root, QuestionTurn):
+            saved = accepted.snapshot
+            accepted.attach_debug_key(self.debug.create(saved.actor, saved.investigation_id, saved.id, session))
+
+    @property
+    def debug_available(self) -> bool:
+        """Offer transient capture only while the configured runner can maintain ownership."""
+        return self.debug.enabled and not self._closed and self._healthy
+
+    async def consume_debug(self, actor: str, turn_id: str, session: bytes, key: str) -> DebugPreview | None:
+        """Use the committed owned revision to authorize a one-time read independently of notification."""
+        try:
+            saved = await self.investigations.archive.read_turn(actor, turn_id)
+        except StorageError:
+            self.debug.clear()
+            raise
+        if not self.debug_available:
+            return None
+        if saved.state not in {"completed", "failed", "stopped", "awaiting_selection"} or saved.finished_at is None:
+            return None
+        return self.debug.consume(actor, turn_id, session, key, saved.finished_at)
 
     def _redacted(self, command: StartTurn, identity: ModelSelection | None) -> StartTurn:
         """Detach sanitized input while retaining the separately computed original logical digest."""
@@ -140,6 +173,7 @@ class TurnRunner:
                 )
             except BaseException:
                 self._healthy = False
+                self.debug.clear()
                 raise
             finally:
                 await lease.close()
@@ -167,6 +201,7 @@ class TurnRunner:
         self._cancelling.discard(turn_id)
         if task.cancelled() or task.exception() is not None:
             self._healthy = False
+            self.debug.clear()
             self._publish(turn_id, StorageError())
 
     def _check_intent(self, turn_id: str, lease: DiagnosticLease) -> None:
@@ -192,6 +227,7 @@ class TurnRunner:
                 identity=saved.model,
                 context=context,
             )
+            command.attach_saved_trace(self.debug.capture(saved.id))
             observations = TurnObservations(self.redactor)
             stream = lease.run(command)
             try:
@@ -210,6 +246,7 @@ class TurnRunner:
         except DockSightError as exc:
             if isinstance(exc, StorageError):
                 self._healthy = False
+                self.debug.clear()
                 raise
             await self._fail(saved, exc.code, exc.message)
         except Exception:
@@ -235,11 +272,18 @@ class TurnRunner:
 
     async def _terminal(self, saved: SavedTurn, outcome: TurnOutcome) -> SavedTurn:
         """Commit the terminal result and release durable reservations before notifying observers."""
+        finished_at = datetime.now(UTC)
+        if outcome.state == "interrupted":
+            self.debug.discard(saved.id)
+        else:
+            self.debug.seal(saved.id, finished_at)
         try:
-            final = await self.turns.finish(saved.actor, saved.id, outcome, datetime.now(UTC))
+            final = await self.turns.finish(saved.actor, saved.id, outcome, finished_at)
         except DockSightError as exc:
+            self.debug.discard(saved.id)
             if isinstance(exc, StorageError):
                 self._healthy = False
+                self.debug.clear()
             raise
         self._publish(saved.id, final)
         return final
@@ -341,6 +385,7 @@ class TurnRunner:
         """Drain admissions, allow a short graceful finish, then save remaining jobs as interrupted."""
         self._closed = True
         await asyncio.gather(*tuple(self._admissions), return_exceptions=True)
+        self.debug.clear()
         jobs = tuple(self._jobs.items())
         if not jobs:
             return

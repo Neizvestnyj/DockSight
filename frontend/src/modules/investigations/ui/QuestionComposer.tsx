@@ -22,6 +22,7 @@ export function QuestionComposer({
   hasTurn,
   group,
   target,
+  debugScope,
   submit,
   stop,
 }: {
@@ -36,12 +37,22 @@ export function QuestionComposer({
   hasTurn: boolean;
   group?: GroupTarget;
   target?: DiagnosticTarget;
-  submit: (query: string, target?: DiagnosticTarget) => void;
+  debugScope?: string;
+  submit: (query: string, target?: DiagnosticTarget, debugOptIn?: boolean) => void;
   stop: () => void;
 }) {
   const { t, locale } = useLocale();
+  const debug = useRef<HTMLInputElement>(null);
   const reason = blockedReason ?? (!host ? 'Select a host' : undefined);
   const canSubmit = !running && !reason && Boolean(draft.trim());
+
+  /** Consume the one-shot choice identically for button and keyboard submission. */
+  function submitDraft() {
+    const choice = debug.current;
+    const optedIn = choice?.checked ?? false;
+    if (choice) choice.checked = false;
+    submit(draft, group ?? target, optedIn);
+  }
   const submitButton = (
     <button className={`primary ${controlStyles['primary']}`} type="submit" disabled={!canSubmit}>
       {t('Investigate')}
@@ -54,7 +65,7 @@ export function QuestionComposer({
       aria-labelledby="composer-title"
       onSubmit={(event) => {
         event.preventDefault();
-        if (canSubmit) submit(draft, group ?? target);
+        if (canSubmit) submitDraft();
       }}
     >
       <div className={styles['composer-heading']}>
@@ -77,7 +88,7 @@ export function QuestionComposer({
           onKeyDown={(event) => {
             if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && canSubmit) {
               event.preventDefault();
-              submit(draft, group ?? target);
+              submitDraft();
             }
           }}
         />
@@ -93,6 +104,11 @@ export function QuestionComposer({
             )}
             <span className={styles['composer-hint']}>{t(' · Read-only diagnosis')}</span>
           </span>
+          {debugScope && !running && (
+            <label key={debugScope} className={styles['debug-choice']}>
+              <input ref={debug} type="checkbox" /> {t('Debug next request')}
+            </label>
+          )}
           <div className={styles['composer-actions']}>
             <span className={`${styles['query-limit']} query-limit`}>
               {draft.length
@@ -123,3 +139,4 @@ function composerStatus(context: ContextReading, running: boolean, hasTurn: bool
   if (running) return 'Following the evidence';
   return hasTurn ? 'Continue the investigation' : 'Read-only diagnosis';
 }
+import { useRef } from 'react';

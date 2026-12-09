@@ -1,10 +1,15 @@
-from typing import Annotated
+from typing import Annotated, Final, TypedDict
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from starlette.responses import JSONResponse
 
-from docksight.adapters.inbound.http.auth import HttpAuthentication, authenticated_principal
+from docksight.adapters.inbound.http.auth import (
+    HttpAuthentication,
+    Principal,
+    authenticated_principal,
+    cookie_principal,
+)
 from docksight.adapters.inbound.http.schemas import (
     ActorWorkspaceInput,
     InvestigationCreate,
@@ -15,6 +20,8 @@ from docksight.adapters.inbound.http.schemas import (
     project_snapshot,
 )
 from docksight.adapters.inbound.http.streaming import SnapshotResponse, authorized_observation
+from docksight.application.browser_sessions import BrowserPrincipal
+from docksight.application.diagnostics.debug_trace import DebugPreview, fingerprint
 from docksight.application.investigations.contracts import (
     AcceptedTurn,
     ActorWorkspace,
@@ -28,6 +35,9 @@ from docksight.application.investigations.contracts import (
 from docksight.application.investigations.runner import TurnRunner
 from docksight.application.investigations.service import Investigations
 
+_DEBUG_HEADER: Final = "X-DockSight-Debug-Trace-Key"
+_NO_STORE: Final = "no-store"
+
 
 def actor(request: Request) -> str:
     """Read the shared authenticated actor without accepting caller identity fields."""
@@ -38,6 +48,13 @@ type Actor = Annotated[str, Depends(actor)]
 type PageLimit = Annotated[int, Query(ge=1, le=50)]
 type Cursor = Annotated[str | None, Query(min_length=1, max_length=1024)]
 type IncludeContextBudget = Annotated[bool, Query(description="Include model context usage in saved turn snapshots.")]
+type Browser = Annotated[BrowserPrincipal, Depends(cookie_principal)]
+
+
+class DebugAvailability(TypedDict):
+    """Advertise a deployment capability without exposing browser session data."""
+
+    available: bool
 
 
 def build_investigations_router(history: Investigations, runner: TurnRunner, auth: HttpAuthentication) -> APIRouter:
@@ -103,6 +120,7 @@ def build_investigations_router(history: Investigations, runner: TurnRunner, aut
     async def delete(investigation_id: UUID, actor: Actor) -> Response:
         """Delete owned inactive history while preserving actions and execution protection."""
         await history.delete(actor, str(investigation_id))
+        runner.debug.discard_archive(actor, str(investigation_id))
         return Response(status_code=204)
 
     @router.post("/investigations/{investigation_id}/turns", status_code=202, response_model=AcceptedTurn)
@@ -110,12 +128,23 @@ def build_investigations_router(history: Investigations, runner: TurnRunner, aut
         investigation_id: UUID,
         value: TurnInput,
         request: Request,
-        actor: Actor,
+        principal: Annotated[Principal, Depends(authenticated_principal)],
         include_context_budget: IncludeContextBudget = False,
+        debug_trace: Annotated[
+            bool, Query(description="Capture a one-time browser debug preview for a new question.")
+        ] = False,
     ) -> JSONResponse:
         """Return only after the receipt commits and its retained worker is registered."""
-        accepted = await runner.submit(actor, value.command(investigation_id), request.state.request_id)
-        return JSONResponse(project_snapshot(accepted, include_context_budget), status_code=202)
+        browser = principal.browser
+        accepted = await runner.submit(
+            principal.actor,
+            value.command(investigation_id),
+            request.state.request_id,
+            debug_session=fingerprint(browser.csrf_token) if debug_trace and browser else None,
+        )
+        key = accepted.debug_trace_key
+        headers = {_DEBUG_HEADER: key, "Cache-Control": _NO_STORE} if key else None
+        return JSONResponse(project_snapshot(accepted, include_context_budget), status_code=202, headers=headers)
 
     @router.get("/turns/{turn_id}", response_model=SavedTurn)
     async def turn(turn_id: UUID, actor: Actor, include_context_budget: IncludeContextBudget = False) -> JSONResponse:
@@ -136,5 +165,30 @@ def build_investigations_router(history: Investigations, runner: TurnRunner, aut
         """Explicitly stop accepted work and return its persisted terminal winner."""
         saved = await runner.cancel(actor, str(turn_id))
         return JSONResponse(project_snapshot(saved, include_context_budget))
+
+    return router
+
+
+def build_model_debug_router(runner: TurnRunner) -> APIRouter:
+    """Bind only first-party cookie security to the debug capability and its one-time read."""
+    router = APIRouter(prefix="/api/v1", tags=["Investigations"])
+
+    @router.get("/debug/model-trace")
+    async def debug_availability(browser: Browser, response: Response) -> DebugAvailability:
+        """Advertise the explicit server option only to a currently authorized browser."""
+        response.headers["Cache-Control"] = _NO_STORE
+        return {"available": runner.debug_available}
+
+    @router.post("/turns/{turn_id}/debug-trace", response_model=DebugPreview)
+    async def debug_preview(turn_id: UUID, request: Request, browser: Browser) -> Response:
+        """Deliver a terminal preview once to the authenticated session that started it."""
+        keys = request.headers.getlist(_DEBUG_HEADER)
+        if len(keys) == 1:
+            preview = await runner.consume_debug(browser.actor, str(turn_id), fingerprint(browser.csrf_token), keys[0])
+            if preview is not None:
+                return Response(
+                    preview.model_dump_json(), media_type="application/json", headers={"Cache-Control": _NO_STORE}
+                )
+        raise HTTPException(404, "Debug preview is unavailable")
 
     return router

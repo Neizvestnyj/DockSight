@@ -70,6 +70,7 @@ export function WorkspacePage({
   const { t } = useLocale();
   const { client, demo } = connection;
   const demoClient = client instanceof DemoClient ? client : null;
+  const [viewingContainer, setViewingContainer] = useState(false);
   const investigation = useInvestigation(
     client,
     host,
@@ -80,6 +81,8 @@ export function WorkspacePage({
       : {
           ...saved,
           enabled: !saved.loading,
+          debugVisible: !viewingContainer,
+          debugAnchor: saved.searchTurn,
           conflict: saved.conflictWith,
           changed: () => {
             void history.refresh();
@@ -100,7 +103,6 @@ export function WorkspacePage({
     !demo,
   );
   const [selected, setSelected] = useState<Container>();
-  const [viewingContainer, setViewingContainer] = useState(false);
   const [containerFocus, setContainerFocus] = useState(0);
   const [demoDraft, setDemoDraft] = useState('');
   const draft = demo ? demoDraft : saved.draft;
@@ -785,6 +787,7 @@ export function WorkspacePage({
             target={!demo ? (scopeTarget ?? undefined) : undefined}
             searchTurn={saved.searchTurn}
             active={!viewingContainer}
+            debugScope={!viewingContainer && investigation.debugAvailable ? saved.chat?.id : undefined}
             openExample={demo && host !== 'demo-empty' ? openExample : undefined}
           />
         </div>

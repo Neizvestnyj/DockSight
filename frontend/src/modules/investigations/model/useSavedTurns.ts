@@ -14,6 +14,8 @@ import type { ContextAnnouncement } from './turns';
 import { available, delay } from './observation';
 
 export interface SavedContext {
+  debugVisible?: boolean;
+  debugAnchor?: SavedTurn;
   draft?: string;
   restoreDraft?: (value: string) => Promise<void>;
   enabled?: boolean;
@@ -51,6 +53,13 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
   const submittingRef = useRef(false);
   const id = detail?.id;
   const refreshedActiveId = detail?.active_turn_id;
+  const {
+    available: debugAvailable,
+    preview: debugPreview,
+    reset: discardDebug,
+    hold: holdDebug,
+    claim: claimDebug,
+  } = useDebugTrace(history, id, host, saved);
 
   /** Reject observation replies after their controller or owning generation was detached. */
   function detached(controller: AbortController, epoch: number): boolean {
@@ -92,12 +101,14 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
       const next = mergeTurnPage(previous, incoming);
       const owner = savedTurnById(next, runningId.current);
       if (owner) announceChange(savedTurnById(previous, owner.id), owner);
+      for (const row of incoming)
+        if ('state' in row && row.investigation_id === id && row.host === host) claimDebug(row);
       commit(next);
     });
     return () => {
       attached = false;
     };
-  }, [detail?.turns.items, announceChange, commit]);
+  }, [detail?.turns.items, host, id, announceChange, claimDebug, commit]);
 
   /** Reject another host/chat and stale revisions before exposing a committed snapshot. */
   const receive = useCallback(
@@ -113,9 +124,10 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
         announceChange(saved, current);
       }
       if (runningId.current === current.id && current.state !== 'running') setOwner(null);
+      claimDebug(current);
       return current;
     },
-    [host, id, announceChange, commit, setOwner],
+    [host, id, announceChange, claimDebug, commit, setOwner],
   );
 
   /** Read and observe the same turn with bounded backoff while visible and online. */
@@ -233,13 +245,15 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
 
   /** Admit a question or exact saved clarification once, recovering a lost response through reads. */
   // eslint-disable-next-line complexity -- Keep admission and recovery in one async sequence to preserve ownership timing.
-  async function submit(input: Omit<StartTurn, 'expected_revision'>, preservedDraft?: string) {
+  async function submit(input: Omit<StartTurn, 'expected_revision'>, preservedDraft?: string, debugOptIn = false) {
     if (!history || !id || !saved || submittingRef.current || runningId.current) return;
     submittingRef.current = true;
     setSubmitting(true);
     setError('');
     setErrorSource('client');
     const epoch = generation.current;
+    const debugEpoch = discardDebug();
+    const capture = debugOptIn && debugAvailable && saved.debugVisible !== false && saved.enabled !== false;
     try {
       if (!(await saved.flush()) || generation.current !== epoch) return;
       active.current?.abort();
@@ -253,8 +267,11 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
           id,
           { ...input, expected_revision: saved.revision() } as StartTurn,
           controller.signal,
+          ...(capture ? [true as const] : []),
         );
         snapshot = receipt.snapshot;
+        if (capture && receipt.created && receipt.debugKey && !detached(controller, epoch))
+          holdDebug(debugEpoch, snapshot.id, receipt.debugKey);
         if (receipt.created && !detached(controller, epoch)) hydratedObserver.current = controller;
       } catch (failure) {
         if (detached(controller, epoch)) return;
@@ -289,7 +306,7 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
   }
 
   /** Start a new explicit question with fresh Docker evidence. */
-  async function run(query: string, fresh = false, target?: DiagnosticTarget) {
+  async function run(query: string, fresh = false, target?: DiagnosticTarget, debugOptIn = false) {
     if (!query.trim() || query.trim().length > 4000) return;
     await submit(
       {
@@ -300,6 +317,7 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
         submission_id: crypto.randomUUID(),
       } as StartTurn,
       fresh ? saved?.draft : undefined,
+      debugOptIn,
     );
   }
 
@@ -365,10 +383,14 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
     contextReading: (model?: ModelSelection) =>
       submitting && !activeTurnId ? { model } : savedContextReading(snapshots, activeTurnId, model),
     contextAnnouncements,
+    debugAvailable,
+    debugPreview,
+    discardDebug,
     run,
     chooseTarget,
     stop,
     clear: () => {
+      discardDebug();
       active.current?.abort();
       generation.current++;
       setOwner(null);
@@ -392,3 +414,4 @@ export function useSavedTurns(client: Transport, host: string, selection?: Model
 function savedTurnById(snapshots: TurnPage['items'], id: string | null): SavedTurn | undefined {
   return snapshots.find((row): row is SavedTurn => row.id === id && 'state' in row);
 }
+import { useDebugTrace } from './useDebugTrace';

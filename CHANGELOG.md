@@ -4,11 +4,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Date new releases by the latest commit for that version. Version links show the corresponding changes.
 
-## [1.2.0] - 2026-12-08
+## [1.2.0] - 2026-12-09
 
 ### Added
 
 - Suggest Restart in the initial diagnosis when current observations support another startup attempt.
+- Add an opt-in model preview for a single request in the browser's diagnostic trace.
 
 ### Changed
 

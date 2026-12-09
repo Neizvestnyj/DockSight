@@ -17,6 +17,7 @@ Names below omit the `DOCKSIGHT_` prefix. Array values use JSON, for example `DO
 | `MODEL_STRUCTURED_OUTPUT`            | `native`                   | Compatible and Gemini providers also support `tool`                       |
 | `OLLAMA_CONTEXT_LENGTH`              | `16384` tokens             | Native Ollama context for prompts, tools, and replies                     |
 | `MODEL_CONTEXT_LIMITS`               | `{}`                       | Explicit context limits by endpoint and model                             |
+| `MODEL_DEBUG_TRACE`                  | `false`                    | [One-time diagnostic previews](#debug-previews)                           |
 | `HOSTS_FILE`                         | Unset                      | [Docker host configuration](../examples/hosts.yaml)                       |
 | `ENV_ALLOWLIST` / `CORS_ORIGINS`     | `[]` / `[]`                | Environment fields and allowed browser origins                            |
 | `MAX_MODEL_CALLS` / `MAX_TOOL_CALLS` | `6` / `12`                 | Per-turn budgets, including finalization and repair                       |
@@ -56,6 +57,17 @@ define `operator`. All tokens have the same permissions.
 Removing or rotating a configured token invalidates its browser sessions when the configuration is reloaded at
 restart. History remains owned by the stable actor name. The database contains session hashes and credential
 fingerprints, never raw bearer tokens or cookies.
+
+## Debug previews
+
+1. Set `DOCKSIGHT_MODEL_DEBUG_TRACE=true` in the backend `.env`.
+2. Restart the local backend process. For a Compose release, run `docker compose up -d backend` from the directory
+   containing the release's `compose.yaml` and `.env`.
+3. Sign in through the DockSight web app and select **Debug next request** before submitting a question.
+4. Open **Diagnostic trace** after the turn finishes and select a model step to inspect its preview.
+
+The preview stays in the initiating tab until navigation, a new submission, or sign-out. See the
+[debug preview contract](api.md#debug-previews).
 
 ## Model providers
 

@@ -45,6 +45,7 @@ interface Props {
   target?: DiagnosticTarget;
   searchTurn?: SavedTurn;
   active?: boolean;
+  debugScope?: string;
   openExample?: () => void;
 }
 
@@ -63,6 +64,7 @@ export function Investigation({
   target,
   searchTurn,
   active = true,
+  debugScope,
   openExample,
 }: Props) {
   const { t } = useLocale();
@@ -116,11 +118,17 @@ export function Investigation({
   }
 
   /** Submit one host-bound query and keep its text available for a manual retry. */
-  function submit(query: string, target?: DiagnosticTarget) {
+  function submit(query: string, target?: DiagnosticTarget, debugOptIn = false) {
     if (blocked) return;
     chooseView();
-    void run(query, false, target);
+    void run(query, false, target, debugOptIn);
     if (demo) setDraft('');
+  }
+
+  /** Clear a one-time preview when the operator chooses a different question in this archive. */
+  function navigateQuestion(id?: string) {
+    if ((id ?? turns.at(-1)?.id) !== turn?.id) investigation.discardDebug?.();
+    chooseView(id);
   }
 
   /** Start an explicit scope-specific turn while retaining the operator's unrelated draft and history. */
@@ -366,6 +374,7 @@ export function Investigation({
           turn={turn}
           host={host}
           demo={demo}
+          debugPreview={investigation.debugPreview}
         />
         {answer?.group && <GroupReport report={answer.group} evidence={answer.evidence} inspect={inspect} />}
         {answer?.host_overview && (
@@ -400,7 +409,7 @@ export function Investigation({
   /** Return from the matched snapshot to the live end of the investigation. */
   function searchNavigation() {
     return anchoring ? (
-      <button type="button" className={controlStyles['text-button']} onClick={() => chooseView()}>
+      <button type="button" className={controlStyles['text-button']} onClick={() => navigateQuestion()}>
         {t('Back to latest answer')}
       </button>
     ) : null;
@@ -425,7 +434,7 @@ export function Investigation({
             {t('Older answers')}
           </button>
         )}
-        <TurnNavigation turns={turns} saved={Boolean(client.history)} choose={chooseView} />
+        <TurnNavigation turns={turns} saved={Boolean(client.history)} choose={navigateQuestion} />
         {searchNavigation()}
         {turn ? (
           <>
@@ -476,6 +485,7 @@ export function Investigation({
         hasTurn={Boolean(turn)}
         group={group}
         target={target}
+        debugScope={debugScope}
         submit={submit}
         stop={() => void stop()}
       />

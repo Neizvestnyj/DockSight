@@ -108,6 +108,58 @@ it('opts into context budgets on all saved-turn paths', async () => {
   expect(receive).toHaveBeenCalledExactlyOnceWith(row);
 });
 
+it('requests and consumes a debug key through the first-party transport only', async () => {
+  const row = observedTurn();
+  const key = 'k'.repeat(43);
+  const csrf = 'c'.repeat(43);
+  const preview = { turn_id: row.id, steps: { 'step-1': { kind: 'exploration', tools: [] } }, truncated: false };
+  const calls: { url: string; init?: RequestInit }[] = [];
+  const client = new ApiClient('/api/v1', '', async (url, init) => {
+    if (typeof url !== 'string') throw new Error('Expected a relative API path');
+    calls.push({ url, init });
+    switch (url.split('?')[0]) {
+      case '/api/v1/auth/session':
+        return Response.json({ actor: 'operator', expires_at: '2026-11-05T12:00:00Z', csrf_token: csrf });
+      case '/api/v1/debug/model-trace':
+        return Response.json({ available: true });
+      case `/api/v1/turns/${row.id}/debug-trace`:
+        return Response.json(preview);
+      default:
+        return Response.json({ snapshot: row, created: true }, { headers: { 'X-DockSight-Debug-Trace-Key': key } });
+    }
+  });
+  const signal = new AbortController().signal;
+  await client.session(signal);
+  expect(await client.modelDebugAvailable(signal)).toBe(true);
+  const value = {
+    kind: 'question' as const,
+    query: row.query,
+    submission_id: row.submission_id,
+    expected_revision: 0,
+    model: null,
+    target: null,
+  };
+  expect(await client.startTurn(row.investigation_id, value, signal)).toEqual({ snapshot: row, created: true });
+  expect(await client.startTurn(row.investigation_id, value, signal, true)).toEqual({
+    snapshot: row,
+    created: true,
+    debugKey: key,
+  });
+  expect(await client.consumeDebugTrace(row.id, key, signal)).toEqual(preview);
+  expect(calls.at(3)?.url).toContain('debug_trace=true');
+  expect(calls.at(2)?.url).not.toContain('debug_trace');
+  expect(calls.at(3)?.init?.body).toBe(calls.at(2)?.init?.body);
+  expect(calls.at(4)?.init).toMatchObject({
+    method: 'POST',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    body: '{}',
+  });
+  const headers = new Headers(calls.at(4)?.init?.headers);
+  expect(headers.get('X-DockSight-Debug-Trace-Key')).toBe(key);
+  expect(headers.get('X-CSRF-Token')).toBe(csrf);
+});
+
 it('validates context budgets while accepting legacy snapshots, zero counts and unknown windows', () => {
   const row = observedTurn();
   const contextChange = { sequence: 1, kind: 'trimmed', before_tokens: 10, after_tokens: 0 };

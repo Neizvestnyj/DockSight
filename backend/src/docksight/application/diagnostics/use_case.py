@@ -20,7 +20,7 @@ from docksight.application.diagnostics.prompts import (
 )
 from docksight.application.diagnostics.scope import resolve_target
 from docksight.application.diagnostics.tools import DiagnosticTools, LogReadError, tool_specs
-from docksight.application.diagnostics.trace import DiagnosticTrace, schema_issues
+from docksight.application.diagnostics.trace import DiagnosticTrace
 from docksight.application.diagnostics.working_context import ModelInput, WorkingContext, before_deadline
 from docksight.application.events import TurnEvent
 from docksight.application.investigations.contracts import ContextHistory, DiagnosticCommand
@@ -203,7 +203,7 @@ class Diagnostics:
 
     async def run_reserved(self, command: DiagnosticCommand, deadline: float) -> AsyncGenerator[TurnEvent]:
         """Execute an owned reservation without acquiring shared capacity a second time."""
-        trace = DiagnosticTrace(command.turn_id, self.redactor)
+        trace = DiagnosticTrace(command.turn_id, self.redactor, saved=command.saved, capture=command.debug_capture)
         group = command.target if isinstance(command.target, GroupTarget) else None
         container_id = command.target.id if isinstance(command.target, ContainerTarget) else None
         try:
@@ -384,6 +384,7 @@ class Diagnostics:
             working.exploration_calls -= 1
             yield trace.begin("model", "collect_evidence")
             reply = await working.generate()
+            trace.exploration_preview(reply, working.current.tools)
             yield trace.finish(reply=reply)
             yield working.reply_event(reply)
             messages.append(_exploration_reply(reply))
@@ -499,6 +500,7 @@ class Diagnostics:
                 yield event
             yield trace.begin("model", "repair_response" if attempt else "final_response")
             reply = await working.generate()
+            response_step = trace.step_id
             yield trace.finish(reply=reply, preview=True, hide_response=bool(reply.compaction))
             yield working.reply_event(reply)
             yield trace.begin("validation", "validate_diagnosis")
@@ -509,10 +511,7 @@ class Diagnostics:
                     working.deadline, partial(self.assembler.build, proposal, context, actor, origin)
                 )
             except (ValidationError, DockSightError) as exc:
-                yield trace.finish(
-                    code="invalid_schema" if isinstance(exc, ValidationError) else exc.code,
-                    issues=schema_issues(exc) if isinstance(exc, ValidationError) else [],
-                )
+                yield trace.reject_proposal(response_step, exc)
                 if attempt:
                     raise DockSightError(
                         "invalid_diagnosis",
@@ -521,6 +520,9 @@ class Diagnostics:
                     ) from exc
                 repair = exc, reply
                 continue
+            trace.proposal_preview(
+                response_step, proposal, answer, query, working.current.messages, context, repair[1] if repair else None
+            )
             yield trace.finish()
             yield {
                 "type": "answer.ready",

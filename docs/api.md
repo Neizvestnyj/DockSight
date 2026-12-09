@@ -217,6 +217,28 @@ Errors bound code to 64 and message to 512 characters. Storage failures return 5
 Capacity returns `history_capacity` before an oversized answer can be published.
 See [storage limits](configuration.md#process-state-and-recovery).
 
+### Debug previews
+
+`GET /debug/model-trace` returns `{ "available": boolean }` for a first-party cookie session. When enabled on the
+server, `POST /investigations/{id}/turns?debug_trace=true` offers one capture for a newly accepted question. The optional
+`X-DockSight-Debug-Trace-Key` response header carries the capability. Normal admission and the saved receipt still
+apply when no capture is available, including for clarification, replay, and bearer requests.
+
+After the turn reaches `completed`, `failed`, `stopped`, or `awaiting_selection`, send
+`POST /turns/{id}/debug-trace` with `{}` and the key in `X-DockSight-Debug-Trace-Key`. Both POSTs use the existing
+cookie, same-origin JSON, and CSRF checks. Consumption also binds the actor, browser session, and exact saved turn.
+It returns `{ turn_id, steps, truncated }` once. The capability and preview responses carry `Cache-Control: no-store`.
+An unavailable preview returns 404. The regular saved turn remains readable under the existing authorization rules.
+
+`steps` maps trace step IDs to one of three row kinds. `exploration` lists approved tool names and request counts.
+`proposal` retains uncertainty, evidence IDs, widget types, requested operations, and screened reasons that appear
+in prepared action recommendations. `rejected` carries existing validation codes and field paths. Prompts, raw
+logs, tool arguments and results, hidden reasoning, and native provider data stay outside the preview.
+
+Capture is in memory only, limited to 16 concurrent captures and 32 KiB of encoded JSON per capture. Unclaimed
+previews expire 60 seconds after `finished_at`. Saved snapshots, streams, search results, and audit retain the
+ordinary turn data. See [debug setup](configuration.md#debug-previews).
+
 ### Context usage
 
 Pass `include_context_budget=true` when reading an investigation or its turn pages, submitting a turn, reading or

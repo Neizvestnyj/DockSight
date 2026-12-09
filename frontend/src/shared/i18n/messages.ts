@@ -270,6 +270,9 @@ const russian = {
   'The schema and evidence references passed validation. Cards were assembled by the backend.':
     'Схема и ссылки на доказательства прошли проверку. Карточки собраны бэкендом.',
   'Model proposal · sanitized': 'Предложение модели · очищено',
+  'Debug next request': 'Отладить следующий запрос',
+  'Debug preview': 'Отладочные данные',
+  'Some debug steps exceeded the preview size limit.': 'Некоторые шаги отладки превысили допустимый размер просмотра.',
   'Model response · sanitized': 'Ответ модели · очищено',
   'Sanitized model response': 'Очищенный ответ модели',
   'Adapter output: assistant text and requested tools. Tool arguments are untrusted until validated.':

@@ -19,6 +19,7 @@ import {
   acceptedTurnSchema,
   actorWorkspaceSchema,
   browserSessionSchema,
+  debugPreviewSchema,
   investigationDetailSchema,
   investigationPageSchema,
   investigationViewSchema,
@@ -26,6 +27,7 @@ import {
   savedTurnSchema,
   startTurnSchema,
   turnPageSchema,
+  type AcceptedTurn,
   type ActorChanges,
   type BrowserSession,
   type HistoryTransport,
@@ -39,6 +41,9 @@ import {
   type ModelSelection,
   type ProviderId,
 } from '../../shared/contracts/model-contracts';
+
+const debugKeyHeader = 'X-DockSight-Debug-Trace-Key';
+const debugKeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
 /** Read the bounded public error envelope without surfacing submitted credentials. */
 async function rejectResponse(response: Response): Promise<never> {
@@ -223,18 +228,41 @@ export class ApiClient implements Transport, HistoryTransport {
   }
 
   /** Submit once and retain the accepted snapshot before observation. */
-  async startTurn(id: string, input: StartTurn, signal: AbortSignal) {
-    return acceptedTurnSchema
+  async startTurn(id: string, input: StartTurn, signal: AbortSignal, debugTrace?: true): Promise<AcceptedTurn> {
+    const capture = debugTrace && this.principal && !this.token && input.kind === 'question';
+    const query = capture ? `${contextBudgetQuery}&debug_trace=true` : contextBudgetQuery;
+    const response = await this.send(`/investigations/${encodeURIComponent(id)}/turns?${query}`, {
+      method: 'POST',
+      body: JSON.stringify(startTurnSchema.parse(input)),
+      signal,
+    });
+    const receipt = acceptedTurnSchema
       .refine((row) => row.snapshot.investigation_id === id)
-      .parse(
-        await (
-          await this.send(`/investigations/${encodeURIComponent(id)}/turns?${contextBudgetQuery}`, {
-            method: 'POST',
-            body: JSON.stringify(startTurnSchema.parse(input)),
-            signal,
-          })
-        ).json(),
-      );
+      .parse(await response.json());
+    if (!capture || !receipt.created) return receipt;
+    const key = debugKeySchema.safeParse(response.headers.get(debugKeyHeader));
+    return key.success ? { ...receipt, debugKey: key.data } : receipt;
+  }
+
+  /** Offer the optional control only after a first-party session has been authenticated. */
+  async modelDebugAvailable(signal: AbortSignal) {
+    if (!this.principal || this.token) return false;
+    const response = await this.send('/debug/model-trace', { signal });
+    return z.strictObject({ available: z.boolean() }).parse(await response.json()).available;
+  }
+
+  /** Claim one exact preview using the ephemeral key and ordinary first-party CSRF transport. */
+  async consumeDebugTrace(id: string, key: string, signal: AbortSignal) {
+    if (!this.principal || this.token) throw new Error('Debug trace requires a browser session.');
+    const response = await this.send(`/turns/${encodeURIComponent(id)}/debug-trace`, {
+      method: 'POST',
+      body: '{}',
+      headers: { [debugKeyHeader]: debugKeySchema.parse(key) },
+      signal,
+    });
+    const payload = await response.text();
+    if (new TextEncoder().encode(payload).byteLength > 32_768) throw new Error('Debug preview exceeds its byte limit.');
+    return debugPreviewSchema.refine((row) => row.turn_id === id).parse(JSON.parse(payload));
   }
 
   /** Recover the same accepted turn using a safe read. */
