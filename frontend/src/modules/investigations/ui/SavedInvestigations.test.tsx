@@ -1,19 +1,22 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SavedInvestigations } from './SavedInvestigations';
 import { LocaleProvider } from '../../../app/providers/LocaleProvider';
 import { ApiClient } from '../../../infrastructure/api/api';
 
 afterEach(cleanup);
-it('names saved chats and confirms the exact archive before deletion', () => {
+it('shows the full delete title and removes only the confirmed chat', () => {
   const remove = vi.fn();
+  const firstId = '11111111-1111-4111-8111-111111111111';
+  const longId = '22222222-2222-4222-8222-222222222222';
+  const title = 'W'.repeat(120);
   render(
     <LocaleProvider>
       <SavedInvestigations
         items={[
           {
-            id: 'chat',
+            id: firstId,
             title: 'Worker failed',
             host: 'local',
             created_at: '2026-11-04T12:00:00Z',
@@ -21,8 +24,17 @@ it('names saved chats and confirms the exact archive before deletion', () => {
             turn_count: 1,
             active_turn_id: null,
           },
+          {
+            id: longId,
+            title,
+            host: 'local',
+            created_at: '2026-11-04T12:00:00Z',
+            updated_at: '2026-11-04T12:00:00Z',
+            turn_count: 1,
+            active_turn_id: null,
+          },
         ]}
-        selected="chat"
+        selected={firstId}
         loading={false}
         error=""
         nextCursor={null}
@@ -33,11 +45,19 @@ it('names saved chats and confirms the exact archive before deletion', () => {
       />
     </LocaleProvider>,
   );
-  fireEvent.click(screen.getByRole('button', { name: 'Delete saved chat: Worker failed' }));
+  const deleteChat = screen.getByRole('button', { name: `Delete saved chat: ${title}` });
+  fireEvent.click(deleteChat);
+  const dialog = screen.getByRole('dialog', { name: 'Delete saved chat' });
+  expect(within(dialog).getByText(`Delete “${title}” and its saved answers?`)).toBeVisible();
+  expect(within(dialog).getByRole('button', { name: 'Delete chat' })).toBeVisible();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  expect(screen.queryByRole('dialog', { name: 'Delete saved chat' })).toBeNull();
   expect(remove).not.toHaveBeenCalled();
-  expect(screen.getByRole('dialog')).toHaveTextContent('Worker failed');
-  fireEvent.click(screen.getByRole('button', { name: 'Delete chat' }));
-  expect(remove).toHaveBeenCalledWith('chat');
+  fireEvent.click(deleteChat);
+  const reopened = screen.getByRole('dialog', { name: 'Delete saved chat' });
+  fireEvent.click(within(reopened).getByRole('button', { name: 'Delete chat' }));
+  expect(remove).toHaveBeenCalledExactlyOnceWith(longId);
+  expect(screen.queryByRole('dialog', { name: 'Delete saved chat' })).toBeNull();
 });
 
 it('keeps chat search separate from recent history and opens the matched question', async () => {

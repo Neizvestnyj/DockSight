@@ -186,7 +186,9 @@ export function SavedInvestigations({
       )}
       {deleting && (
         <Modal title={t('Delete saved chat')} close={() => setDeleting(null)}>
-          <p>{t('Delete “{title}” and its saved answers?', { title: deleting.title || t('Untitled chat') })}</p>
+          <p className={styles['delete-message']}>
+            {t('Delete “{title}” and its saved answers?', { title: deleting.title || t('Untitled chat') })}
+          </p>
           <p className={`section-note ${controlStyles['section-note']}`}>
             {t('This cannot be undone. Existing action protection remains on the server.')}
           </p>

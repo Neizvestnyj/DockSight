@@ -73,6 +73,10 @@
   white-space: nowrap;
 }
 
+.delete-message {
+  overflow-wrap: anywhere;
+}
+
 .search-result[aria-current='page'] {
   background: var(--active);
 }

@@ -22,6 +22,7 @@ Date new releases by the latest commit for that version. Version links show the 
 - Account for quoted log evidence and Docker state labels in local model language checks.
 - Explain observed exit codes in diagnoses and container facts. Keep missing healthcheck results neutral for
   running containers.
+- Wrap long chat titles in the delete confirmation dialog.
 
 ### Security
 
