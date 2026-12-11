@@ -9,8 +9,12 @@ export const evidenceNames = {
   host: 'Host overview',
 } as const;
 
+export interface EvidenceInspection {
+  id: string;
+}
+
 /** Resolve resource identity from the retained answer rather than a changing live inventory. */
-export function evidenceResource(row: Evidence, answer: Answer): { key: string; name: string } {
+export function evidenceResource(row: Evidence, answer: Answer): { key: string; name: string; observedName?: string } {
   if (row.container_id) {
     const card = answer.widgets.find(
       (widget) =>
@@ -33,12 +37,18 @@ export function evidenceResource(row: Evidence, answer: Answer): { key: string; 
           ? snapshot.data.name
           : (answer.group?.logs.find((item) => item.container_id === row.container_id)?.name ??
             answer.host_overview?.members.find((item) => item.container_id === row.container_id)?.name));
-    return { key: `${row.host}/${row.container_id}`, name: name ?? `${row.container_id.slice(0, 12)}…` };
+    return {
+      key: `${row.host}/${row.container_id}`,
+      name: name ?? `${row.container_id.slice(0, 12)}…`,
+      observedName: name,
+    };
   }
   const names = stackNames(row);
+  const observedName = names.length ? names.join(' · ') : undefined;
   return {
     key: `${row.host}/${row.kind}/${[...names].sort().join('|')}`,
-    name: names.length ? names.join(' · ') : row.host,
+    name: observedName ?? row.host,
+    observedName,
   };
 }
 

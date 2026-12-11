@@ -109,12 +109,21 @@
   }
 }
 .observation {
+  border: 1px solid var(--border);
   border-radius: var(--radius-card);
   background: var(--raised);
+  scroll-margin-block-start: 16px;
+}
+.observation[data-evidence-id] {
+  border-color: var(--accent);
 }
 .observation:focus {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
+}
+.observation h3 {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .observed-label {
   font-size: 11px;
@@ -200,6 +209,9 @@
 /* stylelint-enable no-descending-specificity */
 .stack-segments > span:global(.is-running) {
   background: var(--positive);
+}
+.widget-root:global(.linked) > :global(.widget-head) {
+  border-inline-start: 3px solid var(--accent);
 }
 .widget-root:global(.widget-env_inspector) > :global(.section-note) {
   padding: 0 14px 10px;

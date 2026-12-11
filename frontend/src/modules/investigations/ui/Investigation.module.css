@@ -87,6 +87,10 @@
 .evidence-chain > svg {
   color: var(--muted);
 }
+.evidence-chain > :global(.evidence-link) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .cause-details {
   margin: 16px 0 0;
   padding-top: 14px;

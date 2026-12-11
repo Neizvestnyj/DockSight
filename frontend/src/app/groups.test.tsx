@@ -12,15 +12,21 @@ import { useInvestigation } from '../modules/investigations/model/useInvestigati
 import { WidgetCard } from '../modules/investigations/ui/Widgets';
 import type { Answer } from '../shared/contracts/contracts';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 /** Render an immutable completed turn without a live transport or provider. */
-function ObservedAnswer({ answer }: { answer: Answer }) {
+function ObservedAnswer({ answer, attempt }: { answer: Answer; attempt?: string }) {
   const client = new DemoClient();
   const investigation = useInvestigation(client, 'demo-eu', answer);
   return (
     <Investigation
-      investigation={investigation}
+      investigation={{
+        ...investigation,
+        turns: investigation.turns.map((turn) => ({ ...turn, answer, serverTurnId: attempt })),
+      }}
       client={client}
       demo={false}
       containers={[]}
@@ -29,6 +35,22 @@ function ObservedAnswer({ answer }: { answer: Answer }) {
       host="demo-eu"
     />
   );
+}
+
+/** Give two retained log observations the same local IDs across attempts. */
+function pairedLogs(first: Parameters<typeof demoAnswer>[0], second: Parameters<typeof demoAnswer>[0]): Answer {
+  const answers = [demoAnswer(first), demoAnswer(second)];
+  const rows = answers.map((answer, index) => {
+    const id = `e${index + 1}`;
+    const log = answer.evidence.find((evidence) => evidence.kind === 'logs')!;
+    const container = answer.widgets.find((widget) => widget.widget_type === 'container_status')!;
+    const widget = answer.widgets.find((row) => row.widget_type === 'log_anomalies')!;
+    return {
+      source: { ...log, id, container_name: container.snapshot.name },
+      widget: { ...widget, evidence_ids: [id] },
+    };
+  });
+  return { ...answers[0]!, evidence: rows.map(({ source }) => source), widgets: rows.map(({ widget }) => widget) };
 }
 
 describe('group selection', () => {
@@ -121,17 +143,64 @@ describe('group selection', () => {
     expect(screen.getByRole('region', { name: 'Container evidence: other-worker' })).toHaveTextContent('other-host');
   });
 
-  it('reopens collapsed logs from the explanation and retains the exact observed source', () => {
-    const answer = demoAnswer('dependency');
+  it('reopens and focuses the exact named log source for each explicit selection', () => {
+    const motion = { matches: false };
+    const matchMedia = vi.fn<(query: string) => Pick<MediaQueryList, 'matches'>>().mockReturnValue(motion);
+    vi.stubGlobal('matchMedia', matchMedia);
+    const view = render(<ObservedAnswer answer={pairedLogs('dependency', 'oom')} attempt="first-attempt" />);
+    const checkout = screen.getByRole('region', { name: 'Container evidence: checkout-api' });
+    const worker = screen.getByRole('region', { name: 'Container evidence: report-worker' });
+    for (const card of [checkout, worker]) fireEvent.click(within(card).getByRole('button', { name: 'Collapse logs' }));
+    const observation = screen.getByRole('region', { name: 'Evidence observation' });
+    const logLink = screen.getByRole('button', { name: 'View log evidence: report-worker' });
+    const source = within(screen.getByRole('group', { name: 'report-worker' })).getByRole('button', { name: /^Logs/ });
+    const scroll = vi.fn<(options: ScrollIntoViewOptions) => void>((options) => {
+      expect(observation).toHaveAttribute('data-evidence-id', 'e2');
+      expect(source).toHaveAttribute('aria-pressed', 'true');
+      expect(within(worker).getByRole('group', { name: 'Timestamped container logs' })).toBeVisible();
+      expect(options.block).toBe('start');
+    });
+    Object.defineProperty(observation, 'scrollIntoView', { value: scroll });
+    expect(observation).toHaveAttribute('data-evidence-id', 'e1');
+    expect(observation).not.toHaveFocus();
+    fireEvent.click(logLink);
+    expect(within(observation).getByRole('heading', { name: 'report-worker · Docker logs' })).toBeVisible();
+    expect(within(worker).getByRole('group', { name: 'Container logs' })).toHaveClass('linked');
+    expect(within(checkout).getByRole('group', { name: 'Container logs' })).not.toHaveClass('linked');
+    expect(observation).toHaveFocus();
+    expect(scroll).toHaveBeenLastCalledWith(expect.objectContaining({ behavior: 'smooth' }));
+    expect(within(checkout).getByRole('button', { name: 'Expand logs' })).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(within(worker).getByRole('button', { name: 'Collapse logs' }));
+    fireEvent.click(within(worker).getByRole('button', { name: 'Expand logs' }));
+    expect(within(worker).getByRole('group', { name: 'Timestamped container logs' })).toBeVisible();
+    fireEvent.click(within(worker).getByRole('button', { name: 'Collapse logs' }));
+    logLink.focus();
+    motion.matches = true;
+    fireEvent.click(logLink);
+    expect(observation).toHaveFocus();
+    expect(scroll).toHaveBeenCalledTimes(2);
+    expect(scroll).toHaveBeenLastCalledWith(expect.objectContaining({ behavior: 'instant' }));
+    expect(matchMedia).toHaveBeenLastCalledWith('(prefers-reduced-motion: reduce)');
+
+    view.rerender(<ObservedAnswer answer={pairedLogs('truncated_logs', 'crash_loop')} attempt="next-attempt" />);
+    const next = screen.getByRole('region', { name: 'Evidence observation' });
+    expect(next).toHaveAttribute('data-evidence-id', 'e1');
+    expect(within(next).getByRole('heading', { name: 'migration-runner · Docker logs' })).toBeVisible();
+    expect(next).not.toHaveFocus();
+    expect(scroll).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the generic evidence labels when a retained log has no observed resource name', () => {
+    const answer = pairedLogs('dependency', 'oom');
+    answer.evidence = [{ ...answer.evidence[0]!, container_name: undefined }];
+    answer.widgets = [answer.widgets[0]!];
     render(<ObservedAnswer answer={answer} />);
-    const panel = screen.getByRole('region', { name: 'Container evidence: checkout-api' });
-    fireEvent.click(within(panel).getByRole('button', { name: 'Collapse logs' }));
-    expect(within(panel).getByRole('button', { name: 'Expand logs' })).toHaveAttribute('aria-expanded', 'false');
-    expect(within(panel).queryByRole('group', { name: 'Timestamped container logs' })).toBeNull();
+
     fireEvent.click(screen.getByRole('button', { name: 'View log evidence' }));
-    expect(within(panel).getByRole('group', { name: 'Timestamped container logs' })).toBeVisible();
-    expect(screen.getByRole('region', { name: 'Evidence observation' })).toHaveTextContent('Docker logs');
-    expect(screen.getByRole('region', { name: 'Evidence observation' })).toHaveFocus();
+    const observation = screen.getByRole('region', { name: 'Evidence observation' });
+    expect(within(observation).getByRole('heading', { name: 'Observation' })).toBeVisible();
+    expect(observation).toHaveTextContent('Docker logs');
+    expect(observation).toHaveFocus();
   });
 
   it('names a log-only panel from retained evidence and never invents a state snapshot', () => {

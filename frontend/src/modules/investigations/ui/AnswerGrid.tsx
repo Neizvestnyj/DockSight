@@ -1,7 +1,8 @@
 import controlStyles from '../../../shared/ui/Controls.module.css';
+import type { Ref } from 'react';
 import type { Action, Answer } from '../../../shared/contracts/contracts';
 import { useLocale } from '../../../shared/i18n/locale';
-import { containerWidgetGroups, evidenceResource, widgetSource } from '../model/evidence';
+import { containerWidgetGroups, evidenceResource, widgetSource, type EvidenceInspection } from '../model/evidence';
 import { ContainerEvidence } from './ContainerEvidence';
 import { EvidenceTrail } from './EvidenceTrail';
 import { EvidenceInspector, WidgetCard } from './Widgets';
@@ -11,6 +12,8 @@ import styles from './AnswerGrid.module.css';
 export function AnswerGrid({
   answer,
   selected,
+  inspection,
+  panel,
   inspect,
   review,
   outcomes,
@@ -18,6 +21,8 @@ export function AnswerGrid({
 }: {
   answer: Answer;
   selected: string | null;
+  inspection?: EvidenceInspection;
+  panel: Ref<HTMLElement>;
   inspect: (id: string) => void;
   review: (action: Action) => void;
   outcomes: Record<string, Action>;
@@ -25,11 +30,13 @@ export function AnswerGrid({
 }) {
   const { t } = useLocale();
   const evidence = answer.evidence.find((row) => row.id === selected);
+  const resource = evidence && evidenceResource(evidence, answer);
   const card = (widget: Answer['widgets'][number], index: number, embedded = false) => (
     <WidgetCard
       key={`${widget.widget_type}-${index}`}
       widget={widget}
       selected={selected}
+      inspection={inspection}
       evidence={answer.evidence}
       inspect={inspect}
       review={review}
@@ -68,7 +75,9 @@ export function AnswerGrid({
         <EvidenceTrail answer={answer} selected={selected} inspect={inspect} />
         <EvidenceInspector
           evidence={evidence}
-          resourceName={evidence ? evidenceResource(evidence, answer).name : undefined}
+          resourceName={resource?.name}
+          observedName={resource?.observedName}
+          panel={panel}
         />
         {answer.widgets
           .filter((row) => row.widget_type === 'compose_stack')
