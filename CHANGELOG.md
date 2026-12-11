@@ -19,7 +19,7 @@ Date new releases by the latest commit for that version. Version links show the 
 
 ### Fixed
 
-- Account for quoted log evidence and Docker state labels in local model language checks.
+- Recognize quoted log evidence, Docker state labels, and valid causal wording in local model checks.
 - Explain observed exit codes in diagnoses and container facts. Keep missing healthcheck results neutral for
   running containers.
 - Wrap long chat titles in the delete confirmation dialog.

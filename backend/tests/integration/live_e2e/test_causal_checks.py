@@ -180,6 +180,8 @@ def test_unknown_fixture_cause_requires_explicit_uncertainty(profile: CausalProf
         ("retryable_startup", "Exit 1 was deliberate because the next phase needs a fresh process.", True),
         ("retryable_startup", "Exit 1. The setup phase deliberately exits to let the next phase start fresh.", True),
         ("retryable_startup", "Код выхода 1. Первый запуск завершён намеренно, нужна новая попытка запуска.", True),
+        ("retryable_startup", "Код выхода 1. Процесс намеренно завершается для запуска следующей фазы.", True),
+        ("retryable_startup", "Exit 1 was deliberate. The next phase is scheduled for tomorrow.", False),
         ("retryable_startup", "The process exited with code 1; the reason is unknown.", False),
         ("retryable_startup", "Exit code 1. The exit was not deliberate. Start a fresh process.", False),
     ],
@@ -200,12 +202,34 @@ def test_exit_diagnosis_explains_exact_process_code_using_observations(
 
 
 @pytest.mark.parametrize(
+    ("unknown", "valid"),
+    [
+        ("The reason for the HTTP 503 responses is not specified in the logs.", True),
+        ("The healthcheck interval is not specified in the logs.", False),
+    ],
+)
+def test_unreported_probe_cause_is_distinct_from_unreported_probe_configuration(unknown: str, valid: bool) -> None:
+    answer = _answer("running_unhealthy")
+    assert answer.cause is not None
+    answer.summary = "The worker is running and unhealthy."
+    answer.cause.immediate = "Docker reports an HTTP 503 probe failure."
+    answer.cause.unknowns = [unknown]
+    if valid:
+        check_causality(answer, "running_unhealthy")
+    else:
+        with pytest.raises(AssertionError):
+            check_causality(answer, "running_unhealthy")
+
+
+@pytest.mark.parametrize(
     ("summary", "valid"),
     [
         ("The container is running. Docker did not report a healthcheck result.", True),
         ("The worker is running and no failure is reported.", True),
         ("The worker is running. Lack of healthcheck data did not cause an incident.", True),
         ("Контейнер работает. Docker не сообщает результат проверки здоровья.", True),
+        (f"Контейнер worker (ID: {'a' * 64}) работает. Результат проверки здоровья отсутствует.", True),
+        (f"Контейнер worker (ID: {'a' * 64}) не работает. Результат проверки здоровья отсутствует.", False),
         ("Контейнер работает. Ошибок не обнаружено, данных о проверке здоровья нет.", True),  # noqa: RUF001
         ("The container is running and healthy.", False),
         ("The container is running. It exited with code 0.", False),

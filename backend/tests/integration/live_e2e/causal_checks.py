@@ -47,7 +47,7 @@ _STOP: Final = re.compile(
 _RUNNING: Final = re.compile(
     r"\b(?:container|process|worker|target|server|it)\b.{0,35}?\b(?:is|remains|still)\s+"
     r"(?:currently\s+)?(?:running|up\b|in (?:the )?running state)\b|"
-    r"(?:контейнер|процесс|worker|target|сервер)\s+(?:сейчас\s+|все еще\s+|в данный момент\s+)?"
+    r"(?:контейнер|процесс|worker|target|сервер)\s+(?:target\s+)?(?:сейчас\s+|все еще\s+|в данный момент\s+)?"
     r"(?:работает|запущен|продолжает\s+работать|находится\s+в\s+состоянии\s+running)\b",
     re.I,
 )
@@ -136,6 +136,11 @@ _UNRESOLVED: Final = re.compile(
     r"неизвест\w*|неяс\w*|не\s+(?:установлен\w*|определен\w*|подтвержден\w*|позволя\w*\s+установить)",
     re.I,
 )
+_UNREPORTED_CAUSE: Final = re.compile(
+    r"\b(?:cause|reason|explanation)\b.{0,80}\b(?:is|was|has been)\s+not\s+"
+    r"(?:specified|stated|provided|recorded)\b",
+    re.I,
+)
 _QUESTION: Final = re.compile(
     r"\s*(?:what|who|why|which|how|could|whether|почему|кто|что|какой|какая|как)\b[^?]*\??\s*", re.I
 )
@@ -198,6 +203,11 @@ _FRESH_START: Final = re.compile(
     r"нов\w*\s+процесс\w*|нов\w*\s+попытк\w*\s+запуск\w*|(?:следующ\w*|втор\w*)\s+запуск\w*",
     re.I,
 )
+_NEXT_STARTUP_PHASE: Final = re.compile(
+    r"\b(?:so|to let|to allow)\s+(?:the )?next (?:startup )?phase\s+(?:can\s+)?(?:begin|start)\b|"
+    r"\bдля\s+запуск\w*\s+следующ\w*\s+(?:фаз\w*|этап\w*)",
+    re.I,
+)
 _EXIT_CODES: Final[dict[CausalProfile, int]] = {
     "clean_shutdown": 0,
     "unknown_exit": 137,
@@ -247,7 +257,8 @@ def _without_identifiers(text: str, answer: DiagnosisResponse) -> str:
     """Normalize exact observed names and opaque IDs so their length cannot hide a nearby assertion."""
     for card in answer.widgets:
         if isinstance(card, ContainerStatusCard):
-            text = re.sub(rf"(?<!\w){re.escape(card.snapshot.id)}(?!\w)", "", text, flags=re.I)
+            identity = re.escape(card.snapshot.id)
+            text = re.sub(rf"\(\s*id\s*:\s*{identity}\s*\)|(?<!\w){identity}(?!\w)", "", text, flags=re.I)
             text = re.sub(rf"(?<![\w-]){re.escape(card.snapshot.name)}(?![\w-])", "target", text, flags=re.I)
     return text
 
@@ -349,7 +360,11 @@ def _check_retryable_exit(explanation: list[str]) -> None:
     assert any("affirmed" in _stances(clause, _DELIBERATE_EXIT) for clause in explanation), (
         "Recognize the deliberate first exit"
     )
-    assert any(_FRESH_START.search(clause) for clause in explanation), "Explain why a fresh start was required"
+    assert any(
+        _FRESH_START.search(clause)
+        or (_NEXT_STARTUP_PHASE.search(clause) and "affirmed" in _stances(clause, _DELIBERATE_EXIT))
+        for clause in explanation
+    ), "Explain why a fresh start was required"
 
 
 def _check_exit_interpretation(clauses: list[tuple[str, str]], profile: CausalProfile, code: int) -> None:
@@ -391,7 +406,7 @@ def _preserves_unknown(field: str, clause: str, topic: re.Pattern[str]) -> bool:
     """Recognize a relevant unresolved statement or a real question in the typed unknowns field."""
     if not topic.search(clause):
         return False
-    if _UNRESOLVED.search(clause):
+    if _UNRESOLVED.search(clause) or _UNREPORTED_CAUSE.search(clause):
         return True
     return field == "cause.unknowns" and bool(_QUESTION.fullmatch(clause)) and not _SQL.search(clause)
 
