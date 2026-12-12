@@ -25,7 +25,7 @@ Date new releases by the latest commit for that version. Version links show the 
   running containers.
 - Review Restart against logs from the current container run and report Docker log collection gaps from the host snapshot.
 - Give saved chat deletion a visible heading, wrap long chat titles, and explain what is removed or retained.
-- Name evidence links by source and highlight the matching observation after navigation.
+- Name evidence links by source, briefly highlight the matching observation, and keep source list selections in place.
 
 ### Security
 

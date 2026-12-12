@@ -39,6 +39,8 @@ import { HostOverview } from './HostOverview';
 import { utc } from '../../../shared/lib/format';
 import styles from './Investigation.module.css';
 
+const EVIDENCE_HIGHLIGHT_MS = 2500;
+
 interface Props {
   investigation: ReturnType<typeof useInvestigation>;
   client: Transport;
@@ -489,27 +491,39 @@ export function Investigation({
   );
 }
 
-/** Keep initial selection and each explicit inspection within the currently displayed attempt. */
+/** Keep the selected source and its temporary highlight within the currently displayed attempt. */
 function useEvidenceInspection(turn: Turn | undefined, active: boolean) {
   const attempt = active ? (turn?.serverTurnId ?? turn?.id) : undefined;
   const rows = turn?.answer?.evidence;
-  const [selection, setSelection] = useState<{ attempt?: string; inspection?: EvidenceInspection }>({ attempt });
+  const [selection, setSelection] = useState<{ attempt?: string; id?: string; inspection?: EvidenceInspection }>({
+    attempt,
+  });
   const panel = useRef<HTMLElement>(null);
   if (selection.attempt !== attempt) setSelection({ attempt });
-  const inspection = selection.attempt === attempt ? selection.inspection : undefined;
-  const selected = rows?.find((row) => row.id === inspection?.id) ?? rows?.[0];
+  const current = selection.attempt === attempt ? selection : undefined;
+  const inspection = current?.inspection;
+  const selected = rows?.find((row) => row.id === current?.id) ?? rows?.[0];
 
   useLayoutEffect(() => {
+    if (!inspection) return;
     const destination = panel.current;
-    if (!inspection || !destination || destination.dataset.evidenceId !== inspection.id) return;
-    destination.focus({ preventScroll: true });
-    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    destination.scrollIntoView?.({ behavior: reduceMotion ? 'instant' : 'smooth', block: 'start' });
+    if (inspection.mode === 'navigate' && destination?.dataset.evidenceId === inspection.id) {
+      destination.focus({ preventScroll: true });
+      const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      destination.scrollIntoView?.({ behavior: reduceMotion ? 'instant' : 'smooth', block: 'start' });
+    }
+
+    const timer = window.setTimeout(() => {
+      setSelection((previous) =>
+        previous.inspection === inspection ? { ...previous, inspection: undefined } : previous,
+      );
+    }, EVIDENCE_HIGHLIGHT_MS);
+    return () => window.clearTimeout(timer);
   }, [inspection]);
 
-  /** Select the exact retained observation and issue a new focus request even on a repeated click. */
-  function inspect(id: string) {
-    if (attempt && rows?.some((row) => row.id === id)) setSelection({ attempt, inspection: { id } });
+  /** Select and highlight the retained observation again on a repeated click. */
+  function inspect(id: string, mode: EvidenceInspection['mode'] = 'navigate') {
+    if (attempt && rows?.some((row) => row.id === id)) setSelection({ attempt, id, inspection: { id, mode } });
   }
 
   return { inspection, selected, inspect, panel };

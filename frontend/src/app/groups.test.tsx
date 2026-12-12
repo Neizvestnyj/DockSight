@@ -14,6 +14,7 @@ import type { Answer } from '../shared/contracts/contracts';
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -143,7 +144,8 @@ describe('group selection', () => {
     expect(screen.getByRole('region', { name: 'Container evidence: other-worker' })).toHaveTextContent('other-host');
   });
 
-  it('reopens and focuses the exact named log source for each explicit selection', () => {
+  it('reopens and briefly highlights the exact named log source on each link activation', () => {
+    vi.useFakeTimers();
     const motion = { matches: false };
     const matchMedia = vi.fn<(query: string) => Pick<MediaQueryList, 'matches'>>().mockReturnValue(motion);
     vi.stubGlobal('matchMedia', matchMedia);
@@ -165,6 +167,7 @@ describe('group selection', () => {
     expect(observation).not.toHaveFocus();
     fireEvent.click(logLink);
     expect(within(observation).getByRole('heading', { name: 'report-worker · Docker logs' })).toBeVisible();
+    expect(observation).toHaveClass('linked');
     expect(within(worker).getByRole('group', { name: 'Container logs' })).toHaveClass('linked');
     expect(within(checkout).getByRole('group', { name: 'Container logs' })).not.toHaveClass('linked');
     expect(observation).toHaveFocus();
@@ -174,6 +177,9 @@ describe('group selection', () => {
     fireEvent.click(within(worker).getByRole('button', { name: 'Expand logs' }));
     expect(within(worker).getByRole('group', { name: 'Timestamped container logs' })).toBeVisible();
     fireEvent.click(within(worker).getByRole('button', { name: 'Collapse logs' }));
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
     logLink.focus();
     motion.matches = true;
     fireEvent.click(logLink);
@@ -181,6 +187,20 @@ describe('group selection', () => {
     expect(scroll).toHaveBeenCalledTimes(2);
     expect(scroll).toHaveBeenLastCalledWith(expect.objectContaining({ behavior: 'instant' }));
     expect(matchMedia).toHaveBeenLastCalledWith('(prefers-reduced-motion: reduce)');
+
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+    expect(observation).toHaveClass('linked');
+    act(() => {
+      vi.advanceTimersByTime(1900);
+    });
+    expect(observation).not.toHaveClass('linked');
+    expect(within(worker).getByRole('group', { name: 'Container logs' })).not.toHaveClass('linked');
+    expect(worker).not.toHaveClass('linked');
+    expect(source).toHaveAttribute('aria-pressed', 'true');
+    expect(observation).toHaveAttribute('data-evidence-id', 'e2');
+    expect(observation).toHaveFocus();
 
     view.rerender(<ObservedAnswer answer={pairedLogs('truncated_logs', 'crash_loop')} attempt="next-attempt" />);
     const next = screen.getByRole('region', { name: 'Evidence observation' });
@@ -268,10 +288,13 @@ describe('group selection', () => {
     const grafana = screen.getByRole('group', { name: 'monitoring-grafana-1' });
     expect(within(worker).getByRole('button', { name: /^State/ })).toBeVisible();
     expect(within(worker).getByRole('button', { name: /^Logs/ })).toBeVisible();
-    fireEvent.click(within(grafana).getByRole('button', { name: /^State/ }));
+    const source = within(grafana).getByRole('button', { name: /^State/ });
+    source.focus();
+    fireEvent.click(source);
     const observation = screen.getByRole('region', { name: 'Evidence observation' });
     expect(observation).toHaveTextContent('monitoring-grafana-1');
-    expect(observation).toHaveFocus();
+    expect(observation).toHaveClass('linked');
+    expect(source).toHaveFocus();
   });
 
   it('opens the container observation when a status card references group evidence first', () => {
@@ -284,7 +307,6 @@ describe('group selection', () => {
       <WidgetCard
         widget={{ ...status, evidence_ids: [stack.id, state.id] }}
         evidence={answer.evidence}
-        selected={null}
         inspect={inspect}
         review={() => undefined}
         outcomes={{}}

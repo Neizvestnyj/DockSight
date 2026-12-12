@@ -11,6 +11,7 @@ export const evidenceNames = {
 
 export interface EvidenceInspection {
   id: string;
+  mode: 'navigate' | 'select';
 }
 
 /** Resolve resource identity from the retained answer rather than a changing live inventory. */

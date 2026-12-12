@@ -23,7 +23,7 @@ export function AnswerGrid({
   selected: string | null;
   inspection?: EvidenceInspection;
   panel: Ref<HTMLElement>;
-  inspect: (id: string) => void;
+  inspect: (id: string, mode?: EvidenceInspection['mode']) => void;
   review: (action: Action) => void;
   outcomes: Record<string, Action>;
   demo: boolean;
@@ -31,11 +31,11 @@ export function AnswerGrid({
   const { t } = useLocale();
   const evidence = answer.evidence.find((row) => row.id === selected);
   const resource = evidence && evidenceResource(evidence, answer);
+  const highlighted = inspection?.id;
   const card = (widget: Answer['widgets'][number], index: number, embedded = false) => (
     <WidgetCard
       key={`${widget.widget_type}-${index}`}
       widget={widget}
-      selected={selected}
       inspection={inspection}
       evidence={answer.evidence}
       inspect={inspect}
@@ -56,7 +56,10 @@ export function AnswerGrid({
           <ContainerEvidence
             key={group.key}
             group={group}
-            active={group.widgets.some((widget) => widgetSource(widget, answer.evidence) === selected)}
+            active={
+              highlighted !== undefined &&
+              group.widgets.some((widget) => widgetSource(widget, answer.evidence) === highlighted)
+            }
           >
             {group.widgets.map((widget, index) => card(widget, index, true))}
           </ContainerEvidence>
@@ -72,11 +75,12 @@ export function AnswerGrid({
           <h2>{t('Evidence trail')}</h2>
           <span>{t('{count} references', { count: answer.evidence.length })}</span>
         </div>
-        <EvidenceTrail answer={answer} selected={selected} inspect={inspect} />
+        <EvidenceTrail answer={answer} selected={selected} inspect={(id) => inspect(id, 'select')} />
         <EvidenceInspector
           evidence={evidence}
           resourceName={resource?.name}
           observedName={resource?.observedName}
+          highlighted={highlighted !== undefined && highlighted === evidence?.id}
           panel={panel}
         />
         {answer.widgets

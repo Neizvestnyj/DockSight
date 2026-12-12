@@ -41,7 +41,6 @@ function renderCard(
         widget={widget}
         embedded={embedded}
         evidence={answer.evidence}
-        selected={null}
         inspect={() => undefined}
         review={() => undefined}
         outcomes={{}}

@@ -15,7 +15,6 @@ import localStyles from './Widgets.module.css';
 
 interface Props {
   widget: Widget;
-  selected: string | null;
   inspection?: EvidenceInspection;
   evidence: Evidence[];
   inspect: (id: string) => void;
@@ -28,7 +27,6 @@ interface Props {
 /** Label widgets with observed source data, keeping narrative out of fact cards. */
 export function WidgetCard({
   widget,
-  selected,
   inspection,
   evidence,
   inspect,
@@ -44,7 +42,7 @@ export function WidgetCard({
   const logId = useId();
   const observed = evidence.find((row) => row.id === primary);
   const Heading = embedded ? 'h4' : 'h3';
-  const linked = selected === primary;
+  const linked = inspection !== undefined && inspection.id === primary;
   const name = t(
     widget.widget_type === 'container_status'
       ? 'Container status'
@@ -343,11 +341,13 @@ export function EvidenceInspector({
   evidence,
   resourceName,
   observedName,
+  highlighted,
   panel,
 }: {
   evidence?: Evidence;
   resourceName?: string;
   observedName?: string;
+  highlighted: boolean;
   panel: Ref<HTMLElement>;
 }) {
   const { t } = useLocale();
@@ -366,7 +366,7 @@ export function EvidenceInspector({
   return (
     <section
       ref={panel}
-      className={`${localStyles['observation']} observation`}
+      className={`${localStyles['observation']} observation${highlighted ? ' linked' : ''}`}
       tabIndex={-1}
       aria-label={t('Evidence observation')}
       id="evidence-observation"
