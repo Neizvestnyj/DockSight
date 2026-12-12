@@ -16,6 +16,7 @@ Date new releases by the latest commit for that version. Version links show the 
 - Refresh backend and frontend runtime and development dependencies.
 - Rotate automatic host log reads across projects and standalone containers within each severity level. Track skipped
   and failed reads separately from collected excerpts omitted from the model input.
+- Shorten the HTTP API reference and diagram how to submit, reconnect to, and stop a saved diagnosis.
 
 ### Fixed
 
