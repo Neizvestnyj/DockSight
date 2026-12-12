@@ -48,7 +48,7 @@ it('shows the full delete title and removes only the confirmed chat', () => {
   const deleteChat = screen.getByRole('button', { name: `Delete saved chat: ${title}` });
   fireEvent.click(deleteChat);
   const dialog = screen.getByRole('dialog', { name: 'Delete saved chat' });
-  expect(within(dialog).getByText(`Delete “${title}” and its saved answers?`)).toBeVisible();
+  expect(within(dialog).getByText(`Delete the chat “${title}” with all its messages and its draft?`)).toBeVisible();
   expect(within(dialog).getByRole('button', { name: 'Delete chat' })).toBeVisible();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
   expect(screen.queryByRole('dialog', { name: 'Delete saved chat' })).toBeNull();

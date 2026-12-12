@@ -69,9 +69,10 @@ const russian = {
     'Не удалось удалить чат. Дождитесь завершения диагностики или остановите её.',
   'Older chats': 'Предыдущие чаты',
   'Delete saved chat': 'Удалить сохранённый чат',
-  'Delete “{title}” and its saved answers?': 'Удалить «{title}» и сохранённые ответы?',
-  'This cannot be undone. Existing action protection remains on the server.':
-    'Это нельзя отменить. Защита существующих действий останется на сервере.',
+  'Delete the chat “{title}” with all its messages and its draft?':
+    'Удалить чат «{title}» со всеми сообщениями и черновиком?',
+  'The chat cannot be restored. The server keeps Docker action records to prevent accidental repeats.':
+    'Восстановить чат нельзя. Сервер сохранит записи об операциях Docker, чтобы предотвратить их случайный повтор.',
   'Delete chat': 'Удалить чат',
   'Reconnect after refreshing this tab.': 'После обновления вкладки подключитесь снова.',
   'Saved chats stay on your backend.': 'Чаты хранятся на вашем сервере.',

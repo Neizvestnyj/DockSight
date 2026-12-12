@@ -24,7 +24,7 @@ Date new releases by the latest commit for that version. Version links show the 
 - Explain observed exit codes in diagnoses and container facts. Keep missing healthcheck results neutral for
   running containers.
 - Review Restart against logs from the current container run and report Docker log collection gaps from the host snapshot.
-- Wrap long chat titles in the delete confirmation dialog.
+- Give saved chat deletion a visible heading, wrap long chat titles, and explain what is removed or retained.
 - Name evidence links by source and highlight the matching observation after navigation.
 
 ### Security

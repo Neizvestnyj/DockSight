@@ -187,10 +187,12 @@ export function SavedInvestigations({
       {deleting && (
         <Modal title={t('Delete saved chat')} close={() => setDeleting(null)}>
           <p className={styles['delete-message']}>
-            {t('Delete “{title}” and its saved answers?', { title: deleting.title || t('Untitled chat') })}
+            {t('Delete the chat “{title}” with all its messages and its draft?', {
+              title: deleting.title || t('Untitled chat'),
+            })}
           </p>
           <p className={`section-note ${controlStyles['section-note']}`}>
-            {t('This cannot be undone. Existing action protection remains on the server.')}
+            {t('The chat cannot be restored. The server keeps Docker action records to prevent accidental repeats.')}
           </p>
           <footer className={`${modalStyles['modal-actions']} modal-actions`}>
             <button className={`secondary ${controlStyles['secondary']}`} onClick={() => setDeleting(null)}>

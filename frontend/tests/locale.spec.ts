@@ -1,4 +1,5 @@
 import { routeSavedApi } from './helpers/saved-server';
+import { savedApi } from './helpers/saved-api';
 import { openDemo } from './helpers/demo';
 import { chooseOption } from './helpers/select';
 import { expect, test } from '@playwright/test';
@@ -6,6 +7,22 @@ import AxeBuilder from '@axe-core/playwright';
 import { demoAnswer, demoContainer, demoSystemStatus } from '../src/infrastructure/demo/demo';
 
 test.use({ locale: 'ru-RU' });
+
+test('identifies the saved chat and explains deletion in a prominent Russian dialog', async ({ page }) => {
+  const api = await savedApi(page);
+  api.chats[1]!.title = 'Что случилось?';
+  await page.goto('/');
+  if ((page.viewportSize()?.width ?? 1440) <= 1100)
+    await page.getByRole('button', { name: 'Открыть хосты и контейнеры' }).click();
+  await page.getByRole('button', { name: 'Удалить сохранённый чат: Что случилось?' }).click();
+
+  const dialog = page.getByRole('dialog', { name: 'Удалить сохранённый чат' });
+  await expect(dialog.getByRole('heading', { name: 'Удалить сохранённый чат' })).toHaveCSS('font-size', /^(19|20)px$/);
+  await expect(dialog).toContainText('Удалить чат «Что случилось?» со всеми сообщениями и черновиком?');
+  await expect(dialog).toContainText('Восстановить чат нельзя. Сервер сохранит записи об операциях Docker');
+  await dialog.getByRole('button', { name: 'Отмена' }).click();
+  await expect(dialog).toBeHidden();
+});
 
 test('offers language next to the brand before sign-in', async ({ page }, info) => {
   await page.route('**/api/v1/auth/session', (route) =>

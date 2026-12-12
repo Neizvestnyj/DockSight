@@ -3,13 +3,13 @@
   min-width: 0;
   flex-shrink: 0;
 }
-.saved-investigations header {
+.saved-investigations > header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
-.saved-investigations h2 {
+.saved-investigations > header > h2 {
   flex: 1;
   font-size: 13px;
   font-weight: 500;
