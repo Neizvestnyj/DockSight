@@ -84,12 +84,8 @@ uv run --project backend python -c "import secrets; print(secrets.token_urlsafe(
 ollama pull qwen3.5:9b
 ```
 
-Set `DOCKSIGHT_API_TOKEN` in `.env` to the generated token. Keep the other defaults for local Ollama, or choose
+Set `DOCKSIGHT_API_TOKEN` in `.env` to the generated token. Keep the defaults for local Ollama or choose
 [another provider](docs/configuration.md#model-providers).
-The example sets `DOCKSIGHT_BROWSER_ORIGIN=http://127.0.0.1:5173` and the explicit loopback HTTP exception
-`DOCKSIGHT_COOKIE_SECURE=false`. Match Vite's printed origin if it selects another port. Vite changes the backend Host
-header, so the public origin must be configured explicitly. Use Secure cookies for production HTTPS.
-The backend reads `.env` from the working directory, so run it from the repository root.
 
 **2. Start the backend in one terminal.**
 
@@ -97,25 +93,17 @@ The backend reads `.env` from the working directory, so run it from the reposito
 uv run --project backend uvicorn docksight.main:create_app --factory --host 127.0.0.1 --port 8000 --workers 1
 ```
 
-**3. Keep the frontend running in another terminal** using the demo commands above. Choose **Connect API**, keep
-the prefilled current-origin API address, and enter the same token. The relative `/api/v1` path also works.
-Select a host and container, then ask what went wrong. Same-origin login exchanges
-the token for an HttpOnly cookie and clears the input. Refresh restores the owned workspace through that cookie.
-**Saved chats** opens earlier answers. **Older chats** pages beyond the latest ten. **Draft saved** confirms text that
-can be restored. **Stop diagnosis** explicitly cancels accepted work. Closing or reloading a tab only detaches it.
-Interactive API documentation is available at [127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
-If port 8000 is occupied, follow the
-[alternate-port instructions](docs/configuration.md#local-ports-and-connection-errors).
+**3. Start the frontend in another terminal** using the demo commands above. If Vite prints a different origin, set
+`DOCKSIGHT_BROWSER_ORIGIN` to that value and restart the backend.
 
-A separate-origin API uses a bearer token only in tab memory and requires reconnecting after refresh. Its endpoint and
-token are never stored in browser storage. For a production-build preview, use the distinct public origin
-`http://127.0.0.1:4173` and restart the backend after changing its settings.
-See [frontend deployment](docs/configuration.md#frontend-deployment).
+**4. Connect and ask a question.** Choose **Connect API**, keep the prefilled API address, and enter the same token.
+Select a host and container, then ask what went wrong. For a host overview, leave **Investigation scope** on
+**Automatic** and ask "What happened?".
 
-To investigate the whole host, leave **Investigation scope** on **Automatic** and ask "What happened?".
-Name a container, Compose project, or Swarm stack to narrow the question. Ambiguous names require a target choice.
-
-For a reproducible failure and confirmed restart, follow the [working example](docs/examples.md#docker-example).
+- [Browser deployment and connection settings](docs/configuration.md#frontend-deployment)
+- [Alternate API port and connection errors](docs/configuration.md#local-ports-and-connection-errors)
+- [Saved chats and drafts](docs/frontend.md#saved-chats-and-drafts)
+- [Working Docker example](docs/examples.md#docker-example) and [interactive API docs](http://127.0.0.1:8000/docs)
 
 ## How it works
 

@@ -213,30 +213,22 @@ Build and preview locally:
 
 ```sh
 npm --prefix frontend run build
-npm --prefix frontend run preview -- --port 4173
+npm --prefix frontend run preview -- --host 127.0.0.1 --port 4173
 ```
 
-Vite development and preview forward `/api` to `http://127.0.0.1:8000`. For deployment, serve `frontend/dist/` and
-reverse-proxy `/api` to the backend, or enter a separately hosted HTTPS API base ending in `/api/v1`.
-For a separate origin, include the exact frontend origin in `DOCKSIGHT_CORS_ORIGINS`.
-The production build self-hosts IBM Plex fonts.
+Vite development and preview forward `/api` to `http://127.0.0.1:8000`. The production build self-hosts IBM Plex fonts.
 
-First-party deployments serve the frontend and `/api` through the same public origin. Login exchanges a bearer token
-for an HttpOnly browser cookie and clears the token input. Page load checks that session before opening the saved
-workspace. Unauthorized bootstrap shows **Connect API** and **Explore Demo**.
-Network failures offer **Retry connection**.
-A valid cookie restores owned history and acknowledged drafts. It never repeats a submission or action execution.
+| Connection           | Deployment settings                                                                      | After refresh                             |
+|----------------------|------------------------------------------------------------------------------------------|-------------------------------------------|
+| Same-origin loopback | Use the Vite `/api` proxy. Set `DOCKSIGHT_COOKIE_SECURE=false`.                          | A valid cookie restores the workspace.    |
+| Same-origin HTTPS    | Serve `frontend/dist/`, proxy `/api`, and set `DOCKSIGHT_COOKIE_SECURE=true`.            | A valid cookie restores the workspace.    |
+| Separate-origin API  | Add the frontend origin to `DOCKSIGHT_CORS_ORIGINS`. Connect to the HTTPS `/api/v1` URL. | Reconnect with the API address and token. |
 
-Separate-origin HTTPS connections, or loopback HTTP during development, use transient bearer authority and require
-reconnecting after refresh. They omit cookies and do not persist the remote endpoint or token. Sign in as the same
-stable actor to reopen that actor's backend history. Demo is an explicit simulated mode with tab-only history.
-
-The browser holds bearer credentials and CSRF values in memory. Never put tokens in source, browser storage, URLs, or
-`VITE_*` variables. The locale is the only JavaScript browser-storage preference. The browser may persist the opaque
-session cookie, which is host-only, `Path=/api/v1`, `HttpOnly`, `Secure`, and `SameSite=Lax`.
-Its absolute lifetime defaults to eight hours, with one-hour idle expiry. Activity writes coalesce at 60 seconds and
-never extend absolute expiry. Login and cookie writes require exact Origin and JSON. Cookie writes also require the
-session-bound `X-CSRF-Token`. Logout revokes that cookie without deleting history or cancelling accepted work.
+For same-origin connections, set `DOCKSIGHT_BROWSER_ORIGIN` to the exact browser origin.
+Separate-origin HTTP is available on loopback for development. Sign in as the same actor to reopen that actor's
+history. Keep credentials out of source, browser storage, URLs, and `VITE_*` variables.
+See [browser connection and recovery](frontend.md#connection-and-recovery) for session restore and Demo, and
+[browser authentication](api.md#browser-authentication) for cookie flags, expiry, Origin, and CSRF requirements.
 
 ### Public origin and proxy setup
 
@@ -249,14 +241,14 @@ DOCKSIGHT_BROWSER_ORIGIN=http://127.0.0.1:5173
 DOCKSIGHT_COOKIE_SECURE=false
 ```
 
-For the production-build preview, start preview with `--host 127.0.0.1 --port 4173`, replace `BROWSER_ORIGIN` with
-`http://127.0.0.1:4173`, and restart the backend. If Vite chooses another port, use its printed origin. `localhost` and
-`127.0.0.1` are distinct origins. CORS configuration alone does not authorize first-party cookie login.
+For the production-build preview, set `DOCKSIGHT_BROWSER_ORIGIN=http://127.0.0.1:4173` and restart the backend.
+If Vite chooses another port, use its printed origin. `localhost` and `127.0.0.1` are distinct origins.
+First-party cookie login checks the configured browser origin independently of CORS.
 
-For production HTTPS, set `DOCKSIGHT_BROWSER_ORIGIN=https://your-public-host` and `DOCKSIGHT_COOKIE_SECURE=true`.
-Route `/api` to the private backend and prevent direct public access to it. Trust forwarded headers only from a known
-proxy at the server deployment layer. DockSight does not select cookie authority or Secure from arbitrary forwarded
-host/proto headers. `COOKIE_SECURE=false` is accepted only with an explicit loopback HTTP origin.
+For production HTTPS, use the exact public URL for `DOCKSIGHT_BROWSER_ORIGIN`, for example
+`https://your-public-host`. Prevent direct public access to the backend. Trust forwarded headers only from a known
+proxy at the server deployment layer. DockSight uses its configured origin and Secure setting for cookie authority.
+`DOCKSIGHT_COOKIE_SECURE=false` requires an explicit loopback HTTP origin.
 
 ### Local ports and connection errors
 

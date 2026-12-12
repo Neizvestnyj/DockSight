@@ -10,6 +10,10 @@ Date new releases by the latest commit for that version. Version links show the 
 
 - DeepSeek API support in the model selector, with model discovery, status checks, and structured Docker diagnoses.
 
+### Changed
+
+- Streamline the quick start and add reference tables for browser deployment, verification, and recovery.
+
 ## [1.2.0] - 2026-12-12
 
 ### Added

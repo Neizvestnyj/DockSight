@@ -109,6 +109,16 @@ boundaries.
 
 ## Checks
 
+| What to verify                          | Check                                                                  | Requirements                                          |
+|-----------------------------------------|------------------------------------------------------------------------|-------------------------------------------------------|
+| Shared contribution checks              | `pre-commit run --all-files` through uv                                | Development dependencies and uv on Git's PATH         |
+| Backend types, contracts, and coverage  | [Backend checks](#backend-checks)                                      | Synced backend environment                            |
+| Frontend quality, unit tests, and build | [Frontend checks](#frontend-checks)                                    | Installed frontend dependencies                       |
+| UI flows with a mocked API              | `npm --prefix frontend run test:browser`                               | Chrome and a fresh production build                   |
+| Reload, restart, and tab conflicts      | [SQLite persistence checks](#sqlite-persistence-checks)                | Chrome and a fresh build for browser runs             |
+| Persistence with real Docker and Ollama | [Opt-in persistence recovery](#opt-in-persistence-recovery)            | Docker and local Ollama with `qwen3.5:9b`             |
+| Live diagnostics                        | [Live end-to-end suite](#live-docker-and-local-model-end-to-end-suite) | Docker and local Ollama, plus Chrome for browser runs |
+
 Run the shared hooks before submitting changes:
 
 ```sh
@@ -118,7 +128,7 @@ uv run --project backend pre-commit run --all-files
 Hooks cover formatting, Markdown, Dockerfile rules, secret detection, Python types, architecture, docstrings,
 complexity, tests, and fixture usage. The first run downloads hook environments. Keep `uv` on the Git process's PATH.
 
-For focused backend checks:
+### Backend checks
 
 ```sh
 uv run --project backend ruff check backend examples scripts
@@ -145,7 +155,7 @@ Open `htmlcov/index.html`. Coverage data and HTML reports are ignored by Git. Us
 collection-only fixture checks and focused test runs. Use the full suite to check the backend coverage requirement.
 Individual Docker and image checks in CI use `--no-cov` because they do not represent the full suite.
 
-For frontend changes:
+### Frontend checks
 
 ```sh
 npm --prefix frontend run check
@@ -158,12 +168,13 @@ npm --prefix frontend run test:browser
 It requires 85% line, 74% branch, 81% statement, and 76% function coverage.
 The ordinary browser suite requires installed Chrome and uses the production preview with mocked HTTP responses.
 Its `live-diagnostics-smoke` project runs the shared live diagnosis scenario once on desktop against a fixture API.
-Build first.
 Set `PLAYWRIGHT_PORT` if the default preview port is occupied. Reports and failure screenshots are temporary test
 artifacts.
 
 Each successful `master` push workflow publishes its coverage to the generated `coverage-badges` branch for the README.
 The backend badge shows combined line and branch coverage on Python 3.14. The frontend badge shows line coverage.
+
+### SQLite persistence checks
 
 Persistence recovery checks use a real local backend and temporary SQLite with deterministic model/runtime ports.
 Mocked history endpoints alone cannot verify restart, active-turn reload, or cross-tab revisions. Isolate each state
@@ -182,8 +193,9 @@ uv run --project backend pytest backend/tests/integration/test_persistent_browse
 ```
 
 The browser suite owns temporary backend/preview processes, exact loopback origins, synthetic actor credentials, and
-isolated SQLite directories. It disables traces, videos, and screenshots. It does not mock history endpoints.
-The ordinary browser command excludes these cases. Default recovery checks use deterministic model/runtime ports.
+isolated SQLite directories. It disables traces, videos, and screenshots.
+
+#### Opt-in persistence recovery
 
 For the opt-in Docker and local-model recovery cases, start Docker and local Ollama with the existing `qwen3.5:9b`
 model and pull `python:3.12-alpine` before running:

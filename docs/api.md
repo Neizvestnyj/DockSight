@@ -60,8 +60,8 @@ Cookie writes require the exact configured Origin, JSON, `X-CSRF-Token`, and non
 Login applies the same transport checks with bearer authority in place of session CSRF.
 
 The host-only `docksight_session` cookie uses `Path=/api/v1`, `HttpOnly`, `Secure`, and `SameSite=Lax`.
-The defaults are eight hours absolute and one hour idle. Logout and credential rotation detach observers.
-Saved history and accepted work survive revocation.
+The defaults are eight hours absolute and one hour idle. Activity writes coalesce at 60 seconds and leave the absolute
+expiry unchanged. Logout and credential rotation detach observers. Saved history and accepted work survive revocation.
 
 Use `credentials: same-origin` for cookie requests and `credentials: omit` for separate-origin HTTPS bearer
 requests. The latter reconnect after refresh. See [public-origin setup](configuration.md#public-origin-and-proxy-setup)
