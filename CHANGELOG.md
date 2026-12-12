@@ -4,7 +4,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Date new releases by the latest commit for that version. Version links show the corresponding changes.
 
-## [1.2.0] - 2026-12-11
+## [1.2.0] - 2026-12-12
 
 ### Added
 
@@ -22,6 +22,7 @@ Date new releases by the latest commit for that version. Version links show the 
 - Recognize quoted log evidence, Docker state labels, and valid causal wording in local model checks.
 - Explain observed exit codes in diagnoses and container facts. Keep missing healthcheck results neutral for
   running containers.
+- Review Restart against logs from the current container run and report Docker log collection gaps from the host snapshot.
 - Wrap long chat titles in the delete confirmation dialog.
 - Name evidence links by source and highlight the matching observation after navigation.
 

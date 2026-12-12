@@ -14,11 +14,6 @@ from docksight.domain.errors import DockSightError, ErrorKind
 from docksight.domain.runtime import ContainerSnapshot
 
 
-def action_view(action: PreparedAction) -> ActionView:
-    """Project an action's public state without its internal claim metadata."""
-    return ActionView.model_validate(action, from_attributes=True)
-
-
 class Actions:
     """Prepare scoped actions and durably protect each confirmed mutation claim."""
 
@@ -70,7 +65,7 @@ class Actions:
         )
         stored = await self.store.add(action, self.clock(), origin)
         await self._mirror("action.prepared", stored.action)
-        return action_view(stored.action)
+        return ActionView.from_prepared(stored.action)
 
     async def execute(self, action_id: str, actor: str, key: str, confirmed: bool) -> ActionView:
         """Claim once and shield execution from duplicate or disconnected callers."""
@@ -101,7 +96,7 @@ class Actions:
             else:
                 task = self._tasks.get(action_id)
                 if task is None:
-                    return action_view(stored.action)
+                    return ActionView.from_prepared(stored.action)
             return await asyncio.shield(task)
         except StorageError:
             self._accepting = False
@@ -136,7 +131,7 @@ class Actions:
 
     async def get(self, action_id: str, actor: str) -> ActionView:
         """Read the public action state within the requesting actor's scope."""
-        return action_view((await self.store.get(action_id, actor, self.clock())).action)
+        return ActionView.from_prepared((await self.store.get(action_id, actor, self.clock())).action)
 
     async def _run(self, stored: StoredAction) -> ActionView:
         """Revalidate, persist dispatch intent, execute once, and explicitly save the terminal result."""
@@ -163,7 +158,7 @@ class Actions:
             self._accepting = False
             raise
         await self._mirror(f"action.{state}", saved.action)
-        return action_view(saved.action)
+        return ActionView.from_prepared(saved.action)
 
     def _start_mutation(self, action: PreparedAction) -> asyncio.Task[None]:
         """Track a mutation independently of caller cancellation and timeouts."""

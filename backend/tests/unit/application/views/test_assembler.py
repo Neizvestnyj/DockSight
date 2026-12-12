@@ -4,7 +4,10 @@ from uuid import uuid4
 
 import pytest
 
+from docksight.adapters.outbound.memory.actions import MemoryActions
+from docksight.application.actions import Actions
 from docksight.application.diagnostics.context import EvidenceContext
+from docksight.application.diagnostics.restart_review import RestartCandidate, RestartReview
 from docksight.application.ports.state import ActionOrigin
 from docksight.application.views.assembler import ViewAssembler
 from docksight.application.views.schemas import (
@@ -15,10 +18,10 @@ from docksight.application.views.schemas import (
     GroupLogResult,
     LogAnomalyCard,
 )
-from docksight.domain.actions import Operation
+from docksight.domain.actions import Operation, PreparedAction
 from docksight.domain.errors import DockSightError
 from docksight.domain.runtime import LogBatch, LogEntry, StackSummary
-from tests.fakes import snapshot
+from tests.fakes import FakeAudit, FakeRuntime, snapshot
 
 
 async def test_log_only_answer_keeps_the_observed_name_without_a_public_status_snapshot() -> None:
@@ -119,14 +122,16 @@ async def test_recommendation_links_only_the_explicit_model_operation_to_a_prepa
     ) -> ActionView:
         """Issue opaque IDs using the real exact resource passed by the assembler."""
         assert (actor, host, container_id) == ("alice", "local", item.id)
-        return ActionView(
-            id=str(uuid4()),
-            host=host,
-            container_id=container_id,
-            operation=operation,
-            expires_at=item.observed_at + timedelta(minutes=5),
-            state="prepared",
-            message="Confirm",
+        return ActionView.from_prepared(
+            PreparedAction(
+                str(uuid4()),
+                actor,
+                host,
+                container_id,
+                operation,
+                item.fingerprint,
+                item.observed_at + timedelta(minutes=5),
+            )
         )
 
     proposal = DiagnosisProposal.model_validate(
@@ -212,6 +217,50 @@ async def test_cause_references_must_resolve_even_when_the_summary_has_no_refere
     )
     with pytest.raises(DockSightError, match="unknown evidence"):
         await ViewAssembler().build(proposal, EvidenceContext(), "alice")
+
+
+@pytest.mark.parametrize("recovered", [False, True])
+async def test_restart_review_links_the_current_prepared_action_and_returns_its_evidence(recovered: bool) -> None:
+    runtime = FakeRuntime()
+    item = runtime.item
+    context = EvidenceContext(container_id=item.id)
+    older = context.record("container", item.host, {}, item)
+    later = replace(item, observed_at=item.observed_at + timedelta(seconds=1))
+    status = context.record("stats", item.host, {}, later)
+    quote = "Initialization saved a checkpoint so the next start can resume."
+    logs = context.record("logs", item.host, {}, later, LogBatch((LogEntry(quote, item.observed_at),)))
+    review = RestartReview("English", {item.id: (RestartCandidate(later, status.id, logs.id, (quote,), True), quote)})
+    proposal = DiagnosisProposal.model_validate(
+        {
+            "summary": "Initialization ended.",
+            "uncertain": True,
+            "evidence_ids": [older.id],
+            "widgets": [
+                {
+                    "widget_type": "container_status",
+                    "evidence_ids": [older.id],
+                    "action": "restart",
+                    "action_reason": "Resume initialization.",
+                }
+            ],
+        }
+    )
+    if recovered:
+        runtime.item = replace(later, state="running")
+    actions = Actions(runtime, runtime, MemoryActions(), FakeAudit())
+    answer = await ViewAssembler(actions.prepare).build(proposal, context, "alice", restart_review=review)
+
+    card = answer.widgets[0]
+    assert isinstance(card, ContainerStatusCard)
+    assert [action.operation for action in card.actions] == ["restart"]
+    assert "fingerprint" not in card.actions[0].model_dump()
+    assert not runtime.mutations
+    if recovered:
+        assert card.recommendation is None
+    else:
+        assert card.recommendation is not None and card.recommendation.reason.endswith(f"«{quote}»")
+        assert card.evidence_ids == [status.id, logs.id]
+        assert {source.id for source in answer.evidence} >= set(card.evidence_ids)
 
 
 async def test_added_group_status_uses_the_latest_observation_and_its_action_policy() -> None:

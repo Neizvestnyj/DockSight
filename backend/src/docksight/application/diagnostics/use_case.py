@@ -9,22 +9,32 @@ from typing import Self, cast
 from pydantic import ValidationError
 
 from docksight.application.diagnostics.context import EvidenceContext
+from docksight.application.diagnostics.host import attach_host_log_notice
 from docksight.application.diagnostics.lease import DiagnosticLease
+from docksight.application.diagnostics.lifecycle import attach_lifecycle_summary, quiet_exact_observation
 from docksight.application.diagnostics.model_evidence import project_evidence
 from docksight.application.diagnostics.prompts import (
     SYSTEM_PROMPT,
+    answer_language,
     final_prompt,
     group_catalog,
     history_context,
     repair_feedback,
 )
+from docksight.application.diagnostics.restart_review import (
+    RestartCandidate,
+    RestartReview,
+    restart_candidates,
+    restart_input,
+    validated_restart_review,
+)
 from docksight.application.diagnostics.scope import resolve_target
 from docksight.application.diagnostics.tools import DiagnosticTools, LogReadError, tool_specs
 from docksight.application.diagnostics.trace import DiagnosticTrace
 from docksight.application.diagnostics.working_context import ModelInput, WorkingContext, before_deadline
-from docksight.application.events import TurnEvent
+from docksight.application.events import TraceStepEvent, TurnEvent
 from docksight.application.investigations.contracts import ContextHistory, DiagnosticCommand
-from docksight.application.ports.models import ModelMessage, ModelPort, ModelReply, ToolCall
+from docksight.application.ports.models import BudgetedModel, ModelMessage, ModelPort, ModelReply, ToolCall
 from docksight.application.ports.runtime import RuntimeReadPort
 from docksight.application.ports.state import ActionOrigin
 from docksight.application.redaction import Redactor
@@ -127,6 +137,31 @@ def _validated_proposal(reply: ModelReply, citations: frozenset[str] | None, red
         )
     _redact_narrative(proposal, redactor)
     return proposal
+
+
+def _validate_quiet_cause(
+    proposal: DiagnosisProposal, context: EvidenceContext, citations: frozenset[str] | None
+) -> None:
+    """Reject an invented cause when all retained observations show only a quiet running process."""
+    if proposal.cause is not None and citations is not None and quiet_exact_observation(context, citations):
+        raise DockSightError(
+            "unsupported_cause", "The observed running process has no supported incident cause", ErrorKind.DEPENDENCY
+        )
+
+
+async def _assess_restarts(
+    query: str, candidates: tuple[RestartCandidate, ...], working: WorkingContext
+) -> tuple[RestartReview | None, TraceStepEvent]:
+    """Use one optional call for host recommendations and keep failures local to that step."""
+    try:
+        reply = await working.generate_review(restart_input(query, candidates))
+        review = validated_restart_review(reply, query, candidates)
+    except TimeoutError:
+        return None, working.trace.finish(code="restart_review_timeout")
+    except (DockSightError, ValidationError) as error:
+        code = error.code if isinstance(error, DockSightError) else "invalid_restart_review"
+        return None, working.trace.finish(code=code)
+    return review, working.trace.finish(reply=reply, hide_response=True)
 
 
 def _redact_narrative(proposal: DiagnosisProposal, redactor: Redactor) -> None:
@@ -303,7 +338,19 @@ class Diagnostics:
                 if draft.compacted
                 else messages[:-1]
             )
-        async for event in self._finalize(self.redactor.text(query), messages, context, actor, working, origin):
+        query = self.redactor.text(query)
+        review = None
+        can_review = (
+            self.assembler.prepare is not None
+            and working.exploration_calls > 0
+            and isinstance(working.model, BudgetedModel)
+        )
+        candidates = restart_candidates(context) if can_review else ()
+        if len(candidates) > 1 or (candidates and context.container_id):
+            yield working.trace.begin("model", "review_restart_evidence")
+            review, step = await _assess_restarts(query, candidates, working)
+            yield step
+        async for event in self._finalize(query, messages, context, actor, working, origin, review):
             yield event
 
     async def _discover(
@@ -491,6 +538,7 @@ class Diagnostics:
         actor: str,
         working: WorkingContext,
         origin: ActionOrigin | None,
+        restart_review: RestartReview | None,
     ) -> AsyncGenerator[TurnEvent]:
         """Validate the final proposal and allow one budgeted schema or evidence repair."""
         trace = working.trace
@@ -505,10 +553,13 @@ class Diagnostics:
             yield working.reply_event(reply)
             yield trace.begin("validation", "validate_diagnosis")
             try:
-                proposal = _validated_proposal(reply, working.current.citations, self.redactor)
+                citations = working.current.citations
+                proposal = _validated_proposal(reply, citations, self.redactor)
+                _validate_quiet_cause(proposal, context, citations)
 
                 answer = await before_deadline(
-                    working.deadline, partial(self.assembler.build, proposal, context, actor, origin)
+                    working.deadline,
+                    partial(self.assembler.build, proposal, context, actor, origin, restart_review=restart_review),
                 )
             except (ValidationError, DockSightError) as exc:
                 yield trace.reject_proposal(response_step, exc)
@@ -520,6 +571,9 @@ class Diagnostics:
                     ) from exc
                 repair = exc, reply
                 continue
+            language = answer_language(query)
+            attach_lifecycle_summary(answer, context, language, citations)
+            attach_host_log_notice(answer, language)
             trace.proposal_preview(
                 response_step, proposal, answer, query, working.current.messages, context, repair[1] if repair else None
             )

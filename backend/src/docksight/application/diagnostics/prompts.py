@@ -6,6 +6,7 @@ from typing import Final
 from pydantic import ValidationError
 
 from docksight.application.diagnostics.context import EvidenceContext
+from docksight.application.diagnostics.lifecycle import with_model_lifecycle
 from docksight.application.diagnostics.trace import schema_issues
 from docksight.application.investigations.contracts import ContextHistory
 from docksight.application.ports.models import ModelMessage
@@ -108,18 +109,22 @@ Previous turn summaries are context only; collect fresh evidence for this turn.
 CAUSAL_GUIDANCE: Final = """Use the latest lifecycle observations to explain this turn's selected target.
 Earlier project conclusions do not establish the current container's condition or a causal link.
 
-When diagnosing a specific stopped container, give the exact process exit code and explain the outcome in summary.
+For a selected container with process_exit, the server supplies the process exit code and outcome. Explain the
+observations that establish its cause or preserve the unknown cause. Omit a numeric exit code from your prose.
+If reporting another stopped container's exit, give the exact process exit code and explain its outcome.
 Code 0 indicates successful termination. A nonzero code reports unsuccessful termination by convention.
 Use the exit reason when observations establish it. Otherwise state explicitly that the reason is unknown.
-Do not suggest a specific cause from the number alone, even as a guess or a question. OOMKilled=true establishes
-an OOM kill. OOMKilled=false does not identify why a process ended. An orderly shutdown and earlier application
-errors are separate observations. Receiving a shutdown request does not reveal who sent it. Preserve an unknown
-initiator separately from application errors in summary or cause.unknowns. Keep unobserved cross-service links open.
+Do not suggest a specific cause from the number alone, even as a guess or a question. A Docker-reported OOM kill
+establishes how the process ended. If docker_reported_cause is not_reported, use a reason only when other evidence
+establishes it. If the only shutdown evidence is that a request was received, explicitly say its initiator is
+unknown. In cause.unknowns, put an unresolved reason for the stop before any questions about earlier errors.
+Keep application errors separate from the shutdown cause. Preserve unobserved cross-service links as unknown.
 
 Keep probe exits separate from process exits. For a running process, omit exit_code from the diagnosis.
 For a running unhealthy container, report both facts and the failed probe result. Keep the underlying cause unknown
 unless supported by separate evidence. Recommend investigation without claiming Restart will fix an unknown cause.
-When health is null, describe it as "No healthcheck result was reported" in the operator's language.
+When healthcheck.status is not_reported or health is null, say "No healthcheck result was reported"
+in the operator's language.
 Missing probe data is neutral. It establishes neither service health nor an incident.
 Claim the healthcheck is unconfigured only when configuration is observed."""
 
@@ -174,11 +179,9 @@ HOST_GUIDANCE: Final = """Decide the status card actions for the host before com
    dependency and B's log shows saved progress, A's action and action_reason stay null. Only B gets Restart. If several
    containers have independent evidence for useful operations, each may receive its own recommendation.
    A retry condition described in prose still needs action="restart" on the corresponding status card.
-4. If log_coverage.not_collected is positive, say in summary that some logs were not collected. For example:
-   "Some container logs were not collected." or "Логи некоторых контейнеров не собраны."
-   If log_coverage.failed is positive, also say some log reads failed. Report omitted collected text separately
-   when omitted_log_sources is positive. Use the requested language and actual counts. Skipped logs do not change
-   observed container states. Suggest narrowing to an exact container or project for fresh reads if useful."""
+4. The server reports uncollected or failed log reads. If collected log text was dropped from this model request,
+   distinguish it from unread logs. Skipped logs do not change observed container states. Suggest narrowing to an
+   exact container or project for fresh reads if useful."""
 
 
 def group_catalog(candidates: tuple[GroupTarget, ...]) -> str:
@@ -195,15 +198,19 @@ def group_catalog(candidates: tuple[GroupTarget, ...]) -> str:
     )
 
 
-def final_prompt(query: str, context: EvidenceContext | None = None, citations: frozenset[str] | None = None) -> str:
-    """Keep final prose in the operator's language while leaving runtime evidence and schema keys unchanged."""
+def answer_language(query: str) -> str:
+    """Use the operator's explicit language choice or infer it from the question."""
     english = re.search(r"(?:answer|respond|reply)\s+in\s+English|на английском", query, re.IGNORECASE)
     russian = re.search(r"(?:answer|respond|reply)\s+in\s+Russian|на русском", query, re.IGNORECASE)
-    language = "Russian" if russian or (not english and re.search(r"[\u0400-\u04ff]", query)) else "English"
+    return "Russian" if russian or (not english and re.search(r"[\u0400-\u04ff]", query)) else "English"
+
+
+def final_prompt(query: str, context: EvidenceContext | None = None, citations: frozenset[str] | None = None) -> str:
+    """Keep final prose in the operator's language while leaving runtime evidence and schema keys unchanged."""
     instruction = (
         FINAL_PROMPT
         + "\nWrite summary, cause.immediate, cause.underlying, cause.unknowns, and action_reason in "
-        + language
+        + answer_language(query)
         + ", unless the operator explicitly requested another language. Use human-readable prose. "
         "Do not translate log entries, environment values, names, IDs, or schema keys."
         + "\nCurrent operator question:\n"
@@ -249,24 +256,28 @@ def _lifecycle_observations(context: EvidenceContext, visible: frozenset[str]) -
     for ref, item in sorted(context.snapshots.items(), key=lambda row: row[1].observed_at, reverse=True):
         if ref in visible:
             latest.setdefault((item.host, item.id), (ref, item))
+    rows = list(latest.values())[:_LIFECYCLE_LIMIT]
     return json.dumps(
         {
-            "containers": [
-                {
-                    "evidence_id": ref,
-                    "host": item.host,
-                    "container_id": item.id,
-                    "state": item.state,
-                    "exit_code": item.exit_code,
-                    "oom_killed": item.oom_killed,
-                    "restart_count": item.restart_count,
-                    "health": item.health,
-                }
-                for ref, item in list(latest.values())[:_LIFECYCLE_LIMIT]
-            ],
+            "containers": [_lifecycle_row(ref, item, context.container_id) for ref, item in rows],
             "truncated": len(latest) > _LIFECYCLE_LIMIT,
         }
     )
+
+
+def _lifecycle_row(reference: str, item: ContainerSnapshot, exact_id: str | None) -> JsonObject:
+    """Identify the snapshot and give the selected container precise outcome semantics."""
+    identity: JsonObject = {"evidence_id": reference, "host": item.host, "container_id": item.id}
+    if item.id == exact_id:
+        return with_model_lifecycle(identity, item)
+    return {
+        **identity,
+        "state": item.state,
+        "exit_code": item.exit_code,
+        "oom_killed": item.oom_killed,
+        "restart_count": item.restart_count,
+        "health": item.health,
+    }
 
 
 def repair_feedback(

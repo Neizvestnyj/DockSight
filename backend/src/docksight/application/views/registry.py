@@ -3,6 +3,7 @@ from typing import Final, cast
 from pydantic import TypeAdapter
 
 from docksight.application.diagnostics.context import EvidenceContext
+from docksight.application.diagnostics.lifecycle import quiet_exact_observation
 from docksight.application.views.schemas import DiagnosisProposal, Widget
 from docksight.domain.diagnostics import JsonObject
 
@@ -19,7 +20,10 @@ def proposal_schema(context: EvidenceContext | None = None, citations: frozenset
     definitions = cast(dict[str, JsonObject], schema["$defs"])
     for definition in [schema, *definitions.values()]:
         _constrain_references(definition, evidence_ids)
-    _constrain_widgets(schema, definitions["WidgetProposal"], context, frozenset(evidence_ids))
+    offered = frozenset(evidence_ids)
+    _constrain_widgets(schema, definitions["WidgetProposal"], context, offered)
+    if quiet_exact_observation(context, offered):
+        cast(JsonObject, schema["properties"])["cause"] = {"type": "null", "default": None}
     return schema
 
 

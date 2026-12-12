@@ -57,9 +57,13 @@ contracts. The composition root may import both to construct the application.
 - Broad incident questions collect a bounded local-host overview before model exploration. Counts, member state,
   collection limits, and fact cards belong to the server. A model cannot replace the overview with a group chooser.
   The four automatic log attempts rotate among projects and ungrouped containers within each severity rank.
+  When one exact failed target or multiple host members have readable logs, a spare model call can review Restart.
+  Each positive decision must quote its own bounded excerpt from the current run. The server checks that action
+  preparation still observes that lifecycle. The optional review has a separate time budget.
   Host tool excerpts are bounded separately from archived logs. Model coverage counts distinguish Docker read outcomes
   from readable log excerpts retained across the actual tool results for the current model request.
 - Narrowing to a group or exact container starts an explicitly scoped turn with fresh observations.
+  Exact container summaries render observed exit outcomes and quiet unreported probe results from the runtime facts.
 - Ambiguous names save an `awaiting_selection` turn with validated candidates. A clarification names that parent and
   its revision. The server accepts one exact candidate and retains the original question.
   It revalidates the selected target against fresh Docker data.

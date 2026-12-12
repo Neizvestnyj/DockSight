@@ -1,4 +1,7 @@
 import json
+from dataclasses import replace
+
+import pytest
 
 from docksight.application.diagnostics.context import EvidenceContext
 from docksight.application.diagnostics.model_evidence import project_evidence
@@ -6,7 +9,7 @@ from docksight.application.diagnostics.tools import DiagnosticTools
 from docksight.application.ports.models import ModelMessage, ToolCall
 from docksight.domain.diagnostics import JsonObject, JsonValue
 from docksight.domain.runtime import LogBatch, LogEntry
-from tests.fakes import DiscoveryRuntime
+from tests.fakes import DiscoveryRuntime, snapshot
 
 
 def test_tight_projection_limits_inventory_and_cites_only_retained_rows() -> None:
@@ -49,6 +52,39 @@ def test_tight_projection_retains_stack_totals_and_flags_omitted_members_and_var
     assert env["context_omitted_fields"] is True
     assert env["data"]["variables"] == {"APP_ENV": "testing", "FEATURE": "x" * 128}
     assert valid == {"e1", "e2"}
+
+
+@pytest.mark.parametrize("level", [0, 4])
+def test_exact_tool_projection_replaces_applicable_lifecycle_fields_and_keeps_source_evidence(level: int) -> None:
+    item = replace(snapshot("running"), exit_code=0, health=None, last_healthcheck=None)
+    context = EvidenceContext(container_id=item.id)
+    data: JsonObject = {
+        "state": "running",
+        "name": item.name,
+        "exit_code": 0,
+        "oom_killed": False,
+        "health": None,
+        "last_healthcheck": None,
+    }
+    source = context.record("container", item.host, data, item)
+    logs = context.record("logs", item.host, {"entries": [], "truncated": False}, item, LogBatch(()))
+    direct = {"evidence_id": source.id, "data": source.data}
+    paired = {"evidence_id": logs.id, "data": logs.data, "container_evidence_id": source.id, "container_data": data}
+    messages = [ModelMessage("tool", json.dumps(payload)) for payload in (direct, paired)]
+
+    projected, visible = project_evidence(messages, context, level)
+
+    assert visible == {source.id, logs.id}
+    direct_json, paired_json = (json.loads(row.content) for row in projected)
+    expected = {
+        "state": "running",
+        "name": item.name,
+        "restart_count": item.restart_count,
+        "healthcheck": {"status": "not_reported", "last_probe_result": "not_reported"},
+    }
+    assert direct_json["data"] == paired_json["container_data"] == expected
+    assert paired_json["data"]["entries"] == []
+    assert source.data == data and json.loads(messages[0].content) == direct
 
 
 class HostLogRuntime(DiscoveryRuntime):

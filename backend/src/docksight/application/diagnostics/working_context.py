@@ -27,6 +27,7 @@ from docksight.domain.diagnostics import JsonObject
 from docksight.domain.errors import DockSightError, ErrorKind
 
 _PROJECTION_LEVELS: Final = (1, 2, 3, 4)
+_MAX_REVIEW_SECONDS: Final = 30
 
 
 async def before_deadline[T](deadline: float, operation: Callable[[], Awaitable[T]]) -> T:
@@ -167,6 +168,17 @@ class WorkingContext:
     async def generate(self) -> ModelReply:
         """Submit only the last fitted arguments."""
         return await self._generate(self.current, self._measurement)
+
+    async def generate_review(self, prompt: ModelInput) -> ModelReply:
+        """Spend a spare exploration call without changing the main model input or history."""
+        self.exploration_calls -= 1
+        now = asyncio.get_running_loop().time()
+        review_seconds = min(_MAX_REVIEW_SECONDS, (self.deadline - now) / 4)
+        async with asyncio.timeout_at(now + review_seconds):
+            measurement = await self._assess(self.model, prompt) if isinstance(self.model, BudgetedModel) else None
+            if measurement is not None and not measurement.fits:
+                raise DockSightError("model_context_limit", "Model context window is full", ErrorKind.DEPENDENCY)
+            return await self._generate(prompt, measurement)
 
     async def _generate(self, prompt: ModelInput, measurement: InputAssessment | None) -> ModelReply:
         """Send the adapter's exact assessed payload when supplied."""

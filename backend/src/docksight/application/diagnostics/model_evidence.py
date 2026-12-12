@@ -13,6 +13,7 @@ from docksight.application.diagnostics.host import (
     trim_host_result,
     visible_log_ids,
 )
+from docksight.application.diagnostics.lifecycle import with_model_lifecycle
 from docksight.application.diagnostics.logs import fit_logs, log_data
 from docksight.application.ports.models import ModelMessage
 from docksight.domain.diagnostics import JsonObject, JsonValue
@@ -62,6 +63,10 @@ def project_evidence(
         index: _shorten_object(payload, context, level, set()) if level else payload
         for index, payload in original.items()
     }
+    if context.container_id is not None:
+        for row in _tool_rows(results.values()):
+            _project_selected_snapshot(row, "data", "evidence_id", context)
+            _project_selected_snapshot(row, "container_data", "container_evidence_id", context)
     separators = (",", ":") if level else None
     safe, eligible = _retained_results(results, context, host_index, separators)
     projected = list(messages)
@@ -121,6 +126,16 @@ def _tool_rows(results: Iterable[JsonObject]) -> Iterator[JsonObject]:
     """Visit observation rows from all tool payloads in request order."""
     for payload in results:
         yield from _observation_rows(payload)
+
+
+def _project_selected_snapshot(row: JsonObject, data_key: str, reference_key: str, context: EvidenceContext) -> None:
+    """Use the retained typed snapshot for an exact target without changing other evidence kinds."""
+    identity, data = row.get(reference_key), row.get(data_key)
+    if not isinstance(identity, str) or not isinstance(data, dict):
+        return
+    snapshot = context.snapshots.get(identity)
+    if snapshot and snapshot.id == context.container_id and context.evidence[identity].kind in {"container", "stats"}:
+        row[data_key] = with_model_lifecycle(data, snapshot)
 
 
 def _observation_rows(value: JsonValue) -> Iterator[JsonObject]:

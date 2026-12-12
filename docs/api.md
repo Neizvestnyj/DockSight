@@ -536,6 +536,7 @@ eight prioritized member rows. The public report retains up to 32. Model tool re
 serialized UTF-8 bytes per log excerpt. Tighter contexts may shorten or omit those excerpts. The model receives
 separate totals for Docker reads that succeeded, failed, or were skipped, and for collected logs whose text was
 visible, omitted, or empty. The public `logs` rows and retained evidence preserve the collection record.
+The server adds a summary notice for failed or skipped Docker reads.
 Host finalization retains collected evidence and omits the preceding unvalidated prose-only draft from its input.
 Up to 32 canonical `targets` allow optional narrowing, prioritizing groups of displayed members.
 A missing member group does not prove standalone ownership.
@@ -649,16 +650,20 @@ Log entries, environment values, identifiers, and schema keys remain verbatim. C
 machine codes, evidence IDs, or empty placeholders such as the string `[]` is rejected through the single repair
 attempt.
 Unestablished causes use `null`. Unresolved questions use natural-language list entries.
+For an exact container, the server states the observed process exit code and its conventional outcome.
+A running container with no recorded probe result, a complete empty log read from that run, and no observed lifecycle
+change can receive a fact-only summary.
 
 ## Actions
 
 Container status cards distinguish permitted operations from model recommendations. `actions` remains the authoritative
-list of server-prepared operations for the observed exact target. Optional `recommendation` is `null` unless the model's
-explicit `action` matches one of these permitted operations. It contains that existing `action_id` and an optional
-sanitized `reason` of at most 240 characters. The model supplies only an operation and optional `action_reason`. It
-cannot
-supply the linked ID or grant permission. Unsupported suggestions produce no recommendation. Reasons require an explicit
-action and are never inferred from the summary. The card's evidence references provide the supporting observations.
+list of server-prepared operations for the observed exact target. A recommendation links the model's explicit choice to
+one of these operations when preparation confirms the observed lifecycle. It contains that existing `action_id` and an
+optional sanitized `reason` of at most 240 characters.
+When the turn has a spare model call, the server can review Restart separately for a failed exact target or multiple
+failed host members. A positive review requires a quote from the bounded log excerpt of the same container run and an
+action prepared for that run. The action requires operator confirmation. Card references expose the supporting
+observations. The review has a shorter deadline so the main diagnosis can continue if it times out.
 
 Clients can highlight the recommended operation while keeping other permitted operations in an action disclosure.
 Missing recommendation metadata from an older server means no recommendation. Both paths use the same separate

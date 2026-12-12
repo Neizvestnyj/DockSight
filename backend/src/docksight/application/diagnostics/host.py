@@ -9,7 +9,13 @@ from pydantic import ValidationError
 from docksight.application.diagnostics.context import EvidenceContext
 from docksight.application.diagnostics.logs import collect_logs, fit_logs, log_data, needs_logs
 from docksight.application.ports.runtime import RuntimeReadPort
-from docksight.application.views.schemas import GroupLogResult, GroupTarget, HostInspection, HostMember
+from docksight.application.views.schemas import (
+    DiagnosisResponse,
+    GroupLogResult,
+    GroupTarget,
+    HostInspection,
+    HostMember,
+)
 from docksight.domain.diagnostics import EvidenceRef, JsonObject, JsonValue
 from docksight.domain.errors import DockSightError, ErrorKind
 from docksight.domain.runtime import ContainerSnapshot, LogBatch
@@ -17,8 +23,23 @@ from docksight.domain.runtime import ContainerSnapshot, LogBatch
 MAX_HOST_LOGS: Final = 4
 MAX_HOST_MEMBERS: Final = 32
 MAX_MODEL_MEMBERS: Final = 8
-_MODEL_LOG_BYTES: Final = 768
+HOST_LOG_EXCERPT_BYTES: Final = 768
 _MODEL_RESULT_BYTES: Final = 65536
+
+
+def attach_host_log_notice(answer: DiagnosisResponse, language: str) -> None:
+    """Report known gaps in Docker collection independently of generated prose."""
+    report = answer.host_overview
+    if report is None:
+        return
+    counts = Counter(row.state for row in report.logs)
+    if language == "Russian":
+        skipped, failed = "Логи некоторых контейнеров не собраны.", "Некоторые журналы не удалось прочитать."
+    else:
+        skipped, failed = "Some container logs were not collected.", "Some log reads failed."
+    notice = " ".join(text for state, text in (("not_collected", skipped), ("failed", failed)) if counts[state])
+    if notice:
+        answer.summary = f"{notice} {answer.summary}"[:2000]
 
 
 def _priority(snapshot: ContainerSnapshot) -> tuple[int, str, str]:
@@ -244,7 +265,7 @@ def _model_observation(ref: EvidenceRef, context: EvidenceContext, snapshot: Evi
     if snapshot is not None:
         row["container_evidence_id"] = snapshot.id
         row["container_data"] = snapshot.data
-    excerpt = fit_logs(batch, _MODEL_LOG_BYTES)
+    excerpt = fit_logs(batch, HOST_LOG_EXCERPT_BYTES)
     if has_log_text(batch) and not has_log_text(excerpt):
         return {**row, "log_projection": "context_omitted"}
     if excerpt != batch:
