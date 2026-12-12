@@ -4,7 +4,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Date new releases by the latest commit for that version. Version links show the corresponding changes.
 
-## [1.3.0] - 2026-12-12
+## [1.3.0] - 2026-12-13
 
 ### Added
 

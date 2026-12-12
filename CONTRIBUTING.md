@@ -143,7 +143,7 @@ uv run --project backend pytest backend/tests --dead-fixtures --no-cov
 
 Backend test runs measure line and branch coverage for the entire `docksight` package, including modules not imported
 by tests. The terminal report lists missing lines and branches and hides fully covered files. Local hooks and CI use
-the same defaults and fail below 92% combined line and branch coverage. Opt-in external tests stay disabled by default.
+the coverage settings in [backend/pyproject.toml](backend/pyproject.toml). External tests are opt-in.
 
 From the repository root, generate a browsable report with:
 
@@ -164,8 +164,8 @@ npm --prefix frontend run build
 npm --prefix frontend run test:browser
 ```
 
-`check` runs the frontend static quality gates. `test` measures coverage across production TypeScript and TSX files.
-It requires 85% line, 74% branch, 81% statement, and 76% function coverage.
+`check` runs the frontend static quality gates. `test` measures coverage across production TypeScript and TSX files
+using the thresholds in [frontend/vite.config.ts](frontend/vite.config.ts).
 The ordinary browser suite requires installed Chrome and uses the production preview with mocked HTTP responses.
 Its `live-diagnostics-smoke` project runs the shared live diagnosis scenario once on desktop against a fixture API.
 Set `PLAYWRIGHT_PORT` if the default preview port is occupied. Reports and failure screenshots are temporary test
