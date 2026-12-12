@@ -217,7 +217,7 @@ test('shows the product, all widgets, and accessible evidence navigation', async
   await expect(page.getByRole('group', { name: 'Container logs', exact: true })).toBeVisible();
   await expect(page.getByRole('group', { name: 'Environment', exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Stack context', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'View log evidence' }).focus();
+  await page.getByRole('button', { name: 'Log evidence: payments-api', exact: true }).focus();
   await page.keyboard.press('Enter');
   await expect(page.getByLabel('Evidence observation')).toBeFocused();
   await expect(page.getByLabel('Evidence observation')).toContainText('Docker logs');

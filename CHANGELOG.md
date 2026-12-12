@@ -26,6 +26,8 @@ Date new releases by the latest commit for that version. Version links show the 
 - Review Restart against logs from the current container run and report Docker log collection gaps from the host snapshot.
 - Give saved chat deletion a visible heading, wrap long chat titles, and explain what is removed or retained.
 - Name evidence links by source, briefly highlight the matching observation, and keep source list selections in place.
+- Use visible evidence labels for assistive technology and support trace navigation when scrolling is unavailable.
+- Serve debug availability in saved API browser fixtures without affecting scenario-specific requests.
 
 ### Security
 

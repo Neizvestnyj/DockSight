@@ -14,6 +14,7 @@ type Scenario = (route: Route) => unknown;
 export async function routeSavedApi(page: Page, scenario: Scenario) {
   const now = new Date().toISOString();
   const csrf = 'c'.repeat(43);
+  const signedOut = { status: 401, json: { code: 'unauthorized', message: 'Sign in' } };
   const chats = new Map<string, InvestigationDetail>();
   const work = new Map<string, Promise<void>>();
   let principal = false;
@@ -46,9 +47,7 @@ export async function routeSavedApi(page: Page, scenario: Scenario) {
     const method = request.method();
     if (path.endsWith('/auth/session'))
       return route.fulfill(
-        principal
-          ? { json: { actor: 'operator', expires_at: '2026-12-01T12:00:00Z', csrf_token: csrf } }
-          : { status: 401, json: { code: 'unauthorized', message: 'Sign in' } },
+        principal ? { json: { actor: 'operator', expires_at: '2026-12-01T12:00:00Z', csrf_token: csrf } } : signedOut,
       );
     if (path.endsWith('/auth/login')) {
       principal = true;
@@ -58,6 +57,8 @@ export async function routeSavedApi(page: Page, scenario: Scenario) {
       principal = false;
       return route.fulfill({ status: 204 });
     }
+    if (path === '/api/v1/debug/model-trace' && method === 'GET')
+      return route.fulfill(principal ? { json: { available: false } } : signedOut);
     if (path.endsWith('/me/workspace')) {
       await hostsReady;
       if (method === 'PATCH') {

@@ -154,7 +154,7 @@ describe('group selection', () => {
     const worker = screen.getByRole('region', { name: 'Container evidence: report-worker' });
     for (const card of [checkout, worker]) fireEvent.click(within(card).getByRole('button', { name: 'Collapse logs' }));
     const observation = screen.getByRole('region', { name: 'Evidence observation' });
-    const logLink = screen.getByRole('button', { name: 'View log evidence: report-worker' });
+    const logLink = screen.getByRole('button', { name: 'Log evidence: report-worker' });
     const source = within(screen.getByRole('group', { name: 'report-worker' })).getByRole('button', { name: /^Logs/ });
     const scroll = vi.fn<(options: ScrollIntoViewOptions) => void>((options) => {
       expect(observation).toHaveAttribute('data-evidence-id', 'e2');
@@ -216,7 +216,7 @@ describe('group selection', () => {
     answer.widgets = [answer.widgets[0]!];
     render(<ObservedAnswer answer={answer} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'View log evidence' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Log evidence' }));
     const observation = screen.getByRole('region', { name: 'Evidence observation' });
     expect(within(observation).getByRole('heading', { name: 'Observation' })).toBeVisible();
     expect(observation).toHaveTextContent('Docker logs');

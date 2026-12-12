@@ -539,10 +539,6 @@ const russian = {
   'The collected observations do not establish a definitive cause.':
     'Собранных наблюдений недостаточно для однозначного определения причины.',
   'Trace the evidence': 'Перейти к доказательствам',
-  'View log evidence': 'Открыть логи как доказательство',
-  'View log evidence: {name}': 'Открыть логи как доказательство: {name}',
-  'View container evidence': 'Открыть данные контейнера',
-  'View container evidence: {name}': 'Открыть данные контейнера: {name}',
   'Log evidence': 'Логи как доказательство',
   'Log evidence: {name}': 'Логи как доказательство: {name}',
   'Container evidence': 'Данные контейнера',

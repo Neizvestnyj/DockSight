@@ -545,15 +545,11 @@ function ConclusionEvidenceLink({
   const label = name
     ? t(logs ? 'Log evidence: {name}' : 'Container evidence: {name}', { name })
     : t(logs ? 'Log evidence' : 'Container evidence');
-  const accessibleName = name
-    ? t(logs ? 'View log evidence: {name}' : 'View container evidence: {name}', { name })
-    : t(logs ? 'View log evidence' : 'View container evidence');
   return (
     <button
       className={`evidence-link ${controlStyles['evidence-link']}`}
       type="button"
       aria-controls="evidence-observation"
-      aria-label={accessibleName}
       onClick={() => inspect(source.id)}
     >
       {label}

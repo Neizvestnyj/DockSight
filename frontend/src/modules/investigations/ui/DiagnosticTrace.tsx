@@ -34,7 +34,7 @@ export function DiagnosticTrace({
     if (!selectedId || !window.matchMedia?.('(max-width: 1100px)').matches) return;
     const target = document.getElementById(showDetail ? detailsId : `${detailsId}-${selectedId}`);
     target?.focus({ preventScroll: true });
-    target?.scrollIntoView({ block: 'nearest' });
+    target?.scrollIntoView?.({ block: 'nearest' });
   }, [detailsId, selectedId, showDetail]);
 
   /** Copy only the public trace, excluding the operator's query, credentials, and action execution keys. */

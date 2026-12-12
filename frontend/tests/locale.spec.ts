@@ -159,7 +159,7 @@ test('detects Russian and preserves evidence, action IDs and draft while switchi
   await expect(page.getByRole('heading', { name: 'Диагностика контейнера' })).toBeVisible();
   await page.getByRole('button', { name: 'Посмотреть пример' }).click();
   await expect(page.getByRole('heading', { name: 'Диагностика контейнера' })).toBeFocused();
-  await page.getByRole('button', { name: 'Открыть логи как доказательство' }).focus();
+  await page.getByRole('button', { name: 'Логи как доказательство: payments-api', exact: true }).focus();
   await page.keyboard.press('Enter');
   await expect(page.getByLabel('Наблюдение-источник')).toBeFocused();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

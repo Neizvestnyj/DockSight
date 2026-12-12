@@ -155,7 +155,7 @@ describe('investigation workspace', async () => {
   });
   it('connects a conclusion reference to a focusable evidence observation', async () => {
     await renderDemoApp({ example: true });
-    const evidence = await screen.findByRole('button', { name: 'View log evidence: payments-api' });
+    const evidence = await screen.findByRole('button', { name: 'Log evidence: payments-api' });
     evidence.focus();
     fireEvent.click(evidence);
     expect(screen.getByRole('heading', { name: 'payments-api · Docker logs' })).toBeInTheDocument();
