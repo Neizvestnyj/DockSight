@@ -1,10 +1,11 @@
+from dataclasses import replace
 from typing import Any, Literal
 
 import pytest
 
 from docksight.application.diagnostics.context import EvidenceContext
 from docksight.application.views.registry import proposal_schema
-from docksight.domain.runtime import LogBatch, StackSummary
+from docksight.domain.runtime import LogBatch, LogEntry, StackSummary
 from tests.fakes import snapshot
 
 
@@ -83,3 +84,32 @@ def test_model_schema_does_not_retain_a_previous_turns_widget_restrictions() -> 
         "compose_stack",
         "env_inspector",
     ]
+
+
+@pytest.mark.parametrize(
+    "boundary", ["quiet", "no_logs", "hidden_logs", "truncated", "nonempty", "failed_probe", "environment", "healthy"]
+)
+def test_model_schema_offers_no_cause_only_for_observed_quiet_exact_target(boundary: str) -> None:
+    running = replace(
+        snapshot("running"),
+        health="healthy" if boundary == "healthy" else None,
+        last_healthcheck="failed" if boundary == "failed_probe" else None,
+    )
+    context = EvidenceContext(container_id=running.id)
+    status = context.record("container", running.host, {}, running)
+    logs = LogBatch((LogEntry("warning"),) if boundary == "nonempty" else (), truncated=boundary == "truncated")
+    visible = {status.id}
+    if boundary != "no_logs":
+        log_ref = context.record("logs", running.host, {}, running, logs=logs)
+        if boundary != "hidden_logs":
+            visible.add(log_ref.id)
+    if boundary == "environment":
+        environment = context.record("env", running.host, {"APP_ENV": "testing"}, running)
+        visible.add(environment.id)
+
+    schema: dict[str, Any] = proposal_schema(context, frozenset(visible))
+
+    if boundary == "quiet":
+        assert schema["properties"]["cause"]["type"] == "null"
+    else:
+        assert "anyOf" in schema["properties"]["cause"]

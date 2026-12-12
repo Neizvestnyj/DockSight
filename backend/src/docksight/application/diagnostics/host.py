@@ -1,34 +1,61 @@
 import json
+from collections import Counter
+from collections.abc import Iterable, Iterator
+from itertools import groupby, islice, zip_longest
 from typing import Final, cast
 
 from pydantic import ValidationError
 
 from docksight.application.diagnostics.context import EvidenceContext
-from docksight.application.diagnostics.logs import collect_logs, needs_logs
+from docksight.application.diagnostics.logs import collect_logs, fit_logs, log_data, needs_logs
 from docksight.application.ports.runtime import RuntimeReadPort
-from docksight.application.views.schemas import GroupLogResult, GroupTarget, HostInspection, HostMember
-from docksight.domain.diagnostics import JsonObject, JsonValue
+from docksight.application.views.schemas import (
+    DiagnosisResponse,
+    GroupLogResult,
+    GroupTarget,
+    HostInspection,
+    HostMember,
+)
+from docksight.domain.diagnostics import EvidenceRef, JsonObject, JsonValue
 from docksight.domain.errors import DockSightError, ErrorKind
-from docksight.domain.runtime import ContainerSnapshot
+from docksight.domain.runtime import ContainerSnapshot, LogBatch
 
 MAX_HOST_LOGS: Final = 4
 MAX_HOST_MEMBERS: Final = 32
 MAX_MODEL_MEMBERS: Final = 8
+HOST_LOG_EXCERPT_BYTES: Final = 768
+_MODEL_RESULT_BYTES: Final = 65536
+
+
+def attach_host_log_notice(answer: DiagnosisResponse, language: str) -> None:
+    """Report known gaps in Docker collection independently of generated prose."""
+    report = answer.host_overview
+    if report is None:
+        return
+    counts = Counter(row.state for row in report.logs)
+    if language == "Russian":
+        skipped, failed = "Логи некоторых контейнеров не собраны.", "Некоторые журналы не удалось прочитать."
+    else:
+        skipped, failed = "Some container logs were not collected.", "Some log reads failed."
+    notice = " ".join(text for state, text in (("not_collected", skipped), ("failed", failed)) if counts[state])
+    if notice:
+        answer.summary = f"{notice} {answer.summary}"[:2000]
 
 
 def _priority(snapshot: ContainerSnapshot) -> tuple[int, str, str]:
     """Prefer concrete failure signals while retaining normally stopped containers as review candidates."""
+    return _severity(snapshot), snapshot.name, snapshot.id
+
+
+def _severity(snapshot: ContainerSnapshot) -> int:
+    """Keep automatic and display priority aligned without using group identity as a severity signal."""
     if snapshot.oom_killed or snapshot.health == "unhealthy" or snapshot.state in {"dead", "restarting"}:
-        rank = 0
-    elif snapshot.state == "exited" and snapshot.exit_code != 0:
-        rank = 1
-    elif snapshot.restart_count:
-        rank = 2
-    elif snapshot.state != "running":
-        rank = 3
-    else:
-        rank = 4
-    return rank, snapshot.name, snapshot.id
+        return 0
+    if snapshot.state == "exited" and snapshot.exit_code != 0:
+        return 1
+    if snapshot.restart_count:
+        return 2
+    return 3 if snapshot.state != "running" else 4
 
 
 def _member(snapshot: ContainerSnapshot) -> HostMember:
@@ -129,17 +156,31 @@ async def _collect(
     log_lines: int,
     log_bytes: int,
 ) -> None:
-    """Spend a global four-read log budget only on displayed review candidates."""
+    """Allocate at most four attempts, then record coverage in the report's display order."""
     by_id = {row.id: row for row in rows}
-    for member in report.members:
-        if not member.attention:
-            continue
-        result = GroupLogResult(
+    candidates = [by_id[member.container_id] for member in report.members if member.attention]
+    results = {
+        row.id: await collect_logs(runtime, context, row, log_lines, log_bytes)
+        for row in islice(_fair_log_order(candidates), MAX_HOST_LOGS)
+    }
+    report.logs = [
+        results.get(member.container_id)
+        or GroupLogResult(
             container_id=member.container_id, name=member.name, state="not_collected", code="host_log_limit"
         )
-        if len(report.logs) < MAX_HOST_LOGS:
-            result = await collect_logs(runtime, context, by_id[member.container_id], log_lines, log_bytes)
-        report.logs.append(result)
+        for member in report.members
+        if member.attention
+    ]
+
+
+def _fair_log_order(candidates: list[ContainerSnapshot]) -> Iterator[ContainerSnapshot]:
+    """Within each severity, visit each project's first candidate before returning to any project."""
+    for _, ranked in groupby(candidates, key=_severity):
+        projects: dict[str | None, list[ContainerSnapshot]] = {}
+        for row in ranked:
+            projects.setdefault(row.compose_project, []).append(row)
+        for batch in zip_longest(*projects.values()):
+            yield from (row for row in batch if row is not None)
 
 
 def update_host_log(
@@ -163,16 +204,99 @@ def update_host_log(
     report.logs.append(result)
 
 
-def _model_overview(report: HostInspection) -> JsonObject:
-    """Limit repeated inventory detail in model context while the public report retains its full preview."""
-    overview = cast(JsonObject, report.model_dump(mode="json"))
-    members = report.members[:MAX_MODEL_MEMBERS]
-    overview["members"] = [cast(JsonObject, row.model_dump(mode="json")) for row in members]
-    visible = {row.container_id for row in members}
+def refresh_model_log_rows(overview: JsonObject, report: HostInspection) -> None:
+    """Use the current log outcomes for the members in this model overview."""
+    members = cast(list[JsonObject], overview["members"])
+    visible = {identity for row in members if isinstance(identity := row.get("container_id"), str)}
     overview["logs"] = [
         cast(JsonObject, row.model_dump(mode="json")) for row in report.logs if row.container_id in visible
     ]
-    return overview
+
+
+def has_log_text(batch: LogBatch) -> bool:
+    """Distinguish readable log text from an empty successful result."""
+    return any(row.message.strip() for row in batch.entries)
+
+
+def _contains_log_text(data: JsonValue) -> bool:
+    """Inspect only the text field of the server-generated log envelope."""
+    if not isinstance(data, dict) or not isinstance(entries := data.get("entries"), list):
+        return False
+    return any(
+        isinstance(entry, dict) and isinstance(message := entry.get("message"), str) and message.strip()
+        for entry in entries
+    )
+
+
+def visible_log_ids(rows: Iterable[JsonObject], context: EvidenceContext) -> set[str]:
+    """Find retained, readable observations with assigned log evidence IDs."""
+    return {
+        identity
+        for row in rows
+        if isinstance(identity := row.get("evidence_id"), str)
+        and identity in context.logs
+        and _contains_log_text(row.get("data"))
+    }
+
+
+def model_log_coverage(report: HostInspection, context: EvidenceContext, visible: set[str]) -> JsonObject:
+    """Partition successful Docker reads by the text retained in this model request."""
+    rows = {row.container_id: row for row in report.logs}.values()
+    counts = Counter(row.state for row in rows)
+    text_ids = {identity for identity, batch in context.logs.items() if has_log_text(batch)}
+    with_text = [row.evidence_id for row in rows if row.state == "collected" and row.evidence_id in text_ids]
+    shown = sum(identity in visible for identity in with_text)
+    return {
+        "collected": counts["collected"],
+        "failed": counts["failed"],
+        "not_collected": counts["not_collected"],
+        "visible_log_sources": shown,
+        "omitted_log_sources": len(with_text) - shown,
+        "sources_without_log_text": counts["collected"] - len(with_text),
+    }
+
+
+def _model_observation(ref: EvidenceRef, context: EvidenceContext, snapshot: EvidenceRef | None) -> JsonObject:
+    """Keep the exact snapshot and a small log excerpt in one model observation."""
+    row: JsonObject = {"kind": ref.kind, "container_id": ref.container_id}
+    if (batch := context.logs.get(ref.id)) is None:
+        return {**row, "evidence_id": ref.id, "data": ref.data}
+    row["container_name"] = ref.container_name
+    if snapshot is not None:
+        row["container_evidence_id"] = snapshot.id
+        row["container_data"] = snapshot.data
+    excerpt = fit_logs(batch, HOST_LOG_EXCERPT_BYTES)
+    if has_log_text(batch) and not has_log_text(excerpt):
+        return {**row, "log_projection": "context_omitted"}
+    if excerpt != batch:
+        row["log_projection"] = "context_shortened"
+    return {**row, "evidence_id": ref.id, "data": log_data(excerpt)}
+
+
+def trim_host_result(result: JsonObject, measured: JsonObject, separators: tuple[str, str] | None = None) -> bool:
+    """Drop the last model observation if the complete host tool payload exceeds its byte limit."""
+    observations = result.get("observations")
+    if not isinstance(observations, list) or not observations:
+        return False
+    if len(json.dumps(measured, ensure_ascii=False, separators=separators).encode()) <= _MODEL_RESULT_BYTES:
+        return False
+    observations.pop()
+    result["projection_truncated"] = True
+    return True
+
+
+def _model_observations(context: EvidenceContext, host: str) -> list[JsonObject]:
+    """Keep host facts in collection order and bind each readable log to its snapshot."""
+    references = [row for row in context.evidence.values() if row.kind != "host" and row.host == host]
+    snapshots = {row.container_id: row for row in references if row.kind == "container"}
+    paired = {
+        snapshot.id
+        for row in references
+        if row.id in context.logs and (snapshot := snapshots.get(row.container_id)) is not None
+    }
+    return [
+        _model_observation(row, context, snapshots.get(row.container_id)) for row in references if row.id not in paired
+    ]
 
 
 def host_result(context: EvidenceContext) -> JsonObject:
@@ -180,15 +304,15 @@ def host_result(context: EvidenceContext) -> JsonObject:
     report = context.host_overview
     if report is None:
         raise DockSightError("host_overview_missing", "No host overview has been collected", ErrorKind.CONFLICT)
-    observations: list[JsonValue] = [
-        {"evidence_id": row.id, "kind": row.kind, "container_id": row.container_id, "data": row.data}
-        for row in context.evidence.values()
-        if row.kind != "host" and row.host == report.host
-    ]
-    result: JsonObject = {"overview": _model_overview(report), "observations": observations}
+    observations = _model_observations(context, report.host)
+    metadata = cast(JsonObject, report.model_dump(mode="json", exclude={"members", "logs"}))
+    overview: JsonObject = {"log_coverage": {}, **metadata}
+    overview["members"] = [cast(JsonObject, row.model_dump(mode="json")) for row in report.members[:MAX_MODEL_MEMBERS]]
+    refresh_model_log_rows(overview, report)
+    result: JsonObject = {"overview": overview, "observations": cast(list[JsonValue], observations)}
     if len(report.members) > MAX_MODEL_MEMBERS:
         result["projection_truncated"] = True
-    while len(json.dumps(result, ensure_ascii=False).encode()) > 65536 and observations:
-        observations.pop()
-        result["projection_truncated"] = True
-    return result
+    while True:
+        overview["log_coverage"] = model_log_coverage(report, context, visible_log_ids(observations, context))
+        if not trim_host_result(result, result):
+            return result

@@ -26,6 +26,59 @@ const step: TraceStep = {
 afterEach(cleanup);
 
 describe('diagnostic trace transport and retention', async () => {
+  it('renders the one-time proposal as text only on its exact model step and turn', () => {
+    const turn = {
+      id: 'grouped-question',
+      serverTurnId: crypto.randomUUID(),
+      query: 'Inspect',
+      state: 'completed' as const,
+      progress: [],
+      trace: {
+        provider: 'ollama',
+        model: 'qwen',
+        started_at: step.started_at,
+        steps: [step, { ...step, id: 'step-2', operation: 'collect_evidence' }],
+      },
+    };
+    const reason = '<img src=x>';
+    const preview = {
+      turn_id: turn.serverTurnId,
+      steps: {
+        'step-1': {
+          kind: 'proposal' as const,
+          uncertain: false,
+          evidence_ids: ['e1'],
+          widgets: [
+            {
+              widget_type: 'container_status' as const,
+              evidence_ids: ['e1'],
+              action: 'restart' as const,
+              action_reason: reason,
+            },
+          ],
+        },
+      },
+      truncated: false,
+    };
+    const { container, rerender } = render(
+      <DiagnosticTrace host="local" demo={false} turn={turn} debugPreview={preview} />,
+    );
+    fireEvent.click(screen.getByText('Diagnostic trace'));
+    expect(screen.queryByLabelText('Debug preview')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Generating the final response/ }));
+    expect(screen.getByLabelText('Debug preview').textContent).toContain(reason);
+    expect(container.querySelector('img')).toBeNull();
+    rerender(
+      <DiagnosticTrace
+        host="local"
+        demo={false}
+        turn={{ ...turn, serverTurnId: crypto.randomUUID() }}
+        debugPreview={preview}
+      />,
+    );
+    expect(screen.queryByLabelText('Debug preview')).toBeNull();
+  });
+
   it('shows the exploration response JSON in the evidence-collection model step', async () => {
     render(
       <DiagnosticTrace

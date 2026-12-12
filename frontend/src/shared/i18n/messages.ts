@@ -69,9 +69,10 @@ const russian = {
     'Не удалось удалить чат. Дождитесь завершения диагностики или остановите её.',
   'Older chats': 'Предыдущие чаты',
   'Delete saved chat': 'Удалить сохранённый чат',
-  'Delete “{title}” and its saved answers?': 'Удалить «{title}» и сохранённые ответы?',
-  'This cannot be undone. Existing action protection remains on the server.':
-    'Это нельзя отменить. Защита существующих действий останется на сервере.',
+  'Delete the chat “{title}” with all its messages and its draft?':
+    'Удалить чат «{title}» со всеми сообщениями и черновиком?',
+  'The chat cannot be restored. The server keeps Docker action records to prevent accidental repeats.':
+    'Восстановить чат нельзя. Сервер сохранит записи об операциях Docker, чтобы предотвратить их случайный повтор.',
   'Delete chat': 'Удалить чат',
   'Reconnect after refreshing this tab.': 'После обновления вкладки подключитесь снова.',
   'Saved chats stay on your backend.': 'Чаты хранятся на вашем сервере.',
@@ -261,6 +262,7 @@ const russian = {
   'Input tokens': 'Входные токены',
   'Output tokens': 'Выходные токены',
   'Collecting evidence with the model': 'Сбор доказательств с моделью',
+  'Reviewing evidence for restart': 'Проверка оснований для перезапуска',
   'Generating the final response': 'Формирование ответа',
   'Repairing the model response': 'Исправление ответа модели',
   'Validating schema and evidence': 'Проверка схемы и доказательств',
@@ -270,6 +272,9 @@ const russian = {
   'The schema and evidence references passed validation. Cards were assembled by the backend.':
     'Схема и ссылки на доказательства прошли проверку. Карточки собраны бэкендом.',
   'Model proposal · sanitized': 'Предложение модели · очищено',
+  'Debug next request': 'Отладить следующий запрос',
+  'Debug preview': 'Отладочные данные',
+  'Some debug steps exceeded the preview size limit.': 'Некоторые шаги отладки превысили допустимый размер просмотра.',
   'Model response · sanitized': 'Ответ модели · очищено',
   'Sanitized model response': 'Очищенный ответ модели',
   'Adapter output: assistant text and requested tools. Tool arguments are untrusted until validated.':
@@ -534,9 +539,8 @@ const russian = {
   'The collected observations do not establish a definitive cause.':
     'Собранных наблюдений недостаточно для однозначного определения причины.',
   'Trace the evidence': 'Перейти к доказательствам',
-  'View log evidence': 'Открыть логи как доказательство',
-  'View container evidence': 'Открыть данные контейнера',
   'Log evidence': 'Логи как доказательство',
+  'Log evidence: {name}': 'Логи как доказательство: {name}',
   'Container evidence': 'Данные контейнера',
   'No supporting evidence returned': 'Подтверждающие наблюдения не получены',
   'Diagnostic interruption': 'Прерывание диагностики',
@@ -589,6 +593,9 @@ const russian = {
   'View {name} source': 'Источник: {name}',
   Source: 'Источник',
   'Exit code': 'Код выхода',
+  'About exit codes': 'О кодах выхода',
+  'By convention, code 0 indicates successful completion and a nonzero code indicates an unsuccessful exit. The specific meaning depends on the program.':
+    'Как правило, код 0 означает успешное завершение, а ненулевой код — неуспешное. Точное значение кода зависит от программы.',
   'OOM killed': 'Убит из-за OOM',
   Yes: 'Да',
   No: 'Нет',
@@ -623,6 +630,7 @@ const russian = {
   'Allowlisted variables · read only': 'Разрешённые переменные · только чтение',
   'No allowlisted variables returned.': 'Разрешённые переменные не получены.',
   Observation: 'Наблюдение',
+  '{name} · {source}': '{name} · {source}',
   'Evidence observation': 'Наблюдение-источник',
   'Observed fact': 'Наблюдаемый факт',
   Host: 'Хост',
@@ -718,6 +726,7 @@ export const diagnosticOperations: Record<string, MessageKey> = {
   get_container_env: 'Reading allowlisted environment',
   list_stacks: 'Reading stack context',
   collect_evidence: 'Collecting evidence with the model',
+  review_restart_evidence: 'Reviewing evidence for restart',
   final_response: 'Generating the final response',
   repair_response: 'Repairing the model response',
   validate_diagnosis: 'Validating schema and evidence',

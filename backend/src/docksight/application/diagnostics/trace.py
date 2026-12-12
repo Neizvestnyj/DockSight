@@ -1,15 +1,28 @@
 import json
 import time
-from collections.abc import Iterator
+from collections import Counter
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Final, Literal, cast
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
+from docksight.application.diagnostics.context import EvidenceContext
+from docksight.application.diagnostics.debug_trace import (
+    DebugCapture,
+    ExplorationPreview,
+    ProposalPreview,
+    ProposedWidget,
+    RejectedPreview,
+    ToolCount,
+    TraceIssue,
+    safe_action_reason,
+)
 from docksight.application.events import TraceStepEvent, TurnEvent
-from docksight.application.ports.models import ModelReply
+from docksight.application.ports.models import ModelMessage, ModelReply, ToolSpec
 from docksight.application.redaction import Redactor, secret_name, without_reasoning
-from docksight.application.views.schemas import CauseAssessment, DiagnosisProposal, WidgetProposal
+from docksight.application.views.schemas import CauseAssessment, DiagnosisProposal, DiagnosisResponse, WidgetProposal
+from docksight.domain.actions import Operation
 from docksight.domain.diagnostics import JsonObject, JsonValue
 from docksight.domain.errors import DockSightError
 
@@ -18,14 +31,6 @@ _PREVIEW_INPUT_BYTES: Final = 65536
 _SENSITIVE_HEADERS: Final = frozenset(
     {"auth", "authentication", "authorization", "proxy-authorization", "cookie", "set-cookie"}
 )
-
-
-class TraceIssue(BaseModel):
-    """Expose validation codes and known field paths without submitted names or values."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    type: str = Field(max_length=64)
-    loc: list[str | int] = Field(max_length=8)
 
 
 class TraceStep(BaseModel):
@@ -116,23 +121,58 @@ def _proposal_preview(reply: ModelReply, redactor: Redactor) -> tuple[str | None
     return _encode_preview(cast(JsonObject, proposal.model_dump(mode="json")), redactor)
 
 
+def _published_reasons(answer: DiagnosisResponse) -> set[tuple[tuple[str, ...], Operation, str | None]]:
+    """Index reasons the assembler published with an exact prepared card action."""
+    return {
+        (tuple(card.evidence_ids), action.operation, card.recommendation.reason)
+        for card in answer.widgets
+        if card.widget_type == "container_status" and card.recommendation
+        for action in card.actions
+        if action.id == card.recommendation.action_id
+    }
+
+
+def _is_replayed_proposal(item: ModelMessage, rejected: ModelReply | None) -> bool:
+    """Allow a public reason to survive repair of a different field in the same proposal."""
+    return rejected is not None and item.role == "assistant" and item.content == rejected.content
+
+
+def _debug_sources(
+    query: str, inputs: Sequence[ModelMessage], context: EvidenceContext, rejected: ModelReply | None
+) -> tuple[str, ...]:
+    """Gather the input patterns that must stay outside the optional action reason."""
+    return (
+        query,
+        *(item.content for item in inputs if not _is_replayed_proposal(item, rejected)),
+        *(json.dumps(call.arguments, ensure_ascii=False) for item in inputs for call in item.tool_calls),
+        *(line.message for batch in context.logs.values() for line in batch.entries),
+    )
+
+
 class DiagnosticTrace:
     """Measure sequential diagnostic steps and produce immutable public event snapshots."""
 
-    def __init__(self, turn_id: str, redactor: Redactor) -> None:
+    def __init__(
+        self, turn_id: str, redactor: Redactor, *, saved: bool = False, capture: DebugCapture | None = None
+    ) -> None:
         """Keep one active operation; completed events belong only to the current SSE stream."""
         self.turn_id = turn_id
         self.redactor = redactor
         self.sequence = 0
         self.active: TraceStep | None = None
         self.started = 0.0
+        self.saved = saved
+        self.capture = capture
+
+    @property
+    def step_id(self) -> str:
+        """Identify the most recently started operation within this turn."""
+        return f"step-{self.sequence}"
 
     def begin(self, kind: Literal["model", "tool", "validation"], operation: str) -> TraceStepEvent:
         """Announce an operation before awaiting its external or validation work."""
         self.sequence += 1
-        self.active = TraceStep(
-            id=f"step-{self.sequence}", kind=kind, operation=operation, started_at=datetime.now(UTC)
-        )
+        self.active = TraceStep(id=self.step_id, kind=kind, operation=operation, started_at=datetime.now(UTC))
         self.started = time.monotonic()
         return self._event(self.active)
 
@@ -149,7 +189,7 @@ class DiagnosticTrace:
         if self.active is None:
             raise RuntimeError("A trace step must start before it finishes")
         response, clipped = (None, False)
-        if reply and self.active.kind == "model" and not hide_response:
+        if reply and self.active.kind == "model" and not hide_response and not self.saved:
             response, clipped = (
                 _proposal_preview(reply, self.redactor) if preview else _exploration_preview(reply, self.redactor)
             )
@@ -168,6 +208,57 @@ class DiagnosticTrace:
         )
         self.active = None
         return self._event(completed)
+
+    def exploration_preview(self, reply: ModelReply, offered: Sequence[ToolSpec]) -> None:
+        """Retain counts of offered tool names without reflecting arbitrary model fields."""
+        if self.capture is None:
+            return
+        names = {tool.name for tool in offered}
+        counts = Counter(call.name for call in reply.tool_calls if call.name in names)
+        self.capture.record(
+            self.step_id,
+            ExplorationPreview(tools=[ToolCount(name=name, count=count) for name, count in counts.items()]),
+        )
+
+    def proposal_preview(
+        self,
+        step: str,
+        proposal: DiagnosisProposal,
+        answer: DiagnosisResponse,
+        query: str,
+        messages: Sequence[ModelMessage],
+        context: EvidenceContext,
+        rejected_reply: ModelReply | None,
+    ) -> None:
+        """Capture the post-validation projection with only a checked reason as optional prose."""
+        if self.capture is None:
+            return
+        sources = _debug_sources(query, messages, context, rejected_reply)
+        published = _published_reasons(answer)
+        widgets = [
+            ProposedWidget(
+                widget_type=row.widget_type,
+                evidence_ids=row.evidence_ids,
+                action=row.action,
+                action_reason=safe_action_reason(row.action_reason, self.redactor, sources)
+                if row.action and (tuple(row.evidence_ids), row.action, row.action_reason) in published
+                else None,
+            )
+            for row in proposal.widgets
+        ]
+        self.capture.record(
+            step,
+            ProposalPreview(uncertain=proposal.uncertain, evidence_ids=proposal.evidence_ids, widgets=widgets),
+        )
+
+    def reject_proposal(self, step: str, error: ValidationError | DockSightError) -> TraceStepEvent:
+        """Finish validation without retaining the rejected proposal or its field values."""
+        code, issues = (
+            ("invalid_schema", schema_issues(error)) if isinstance(error, ValidationError) else (error.code, [])
+        )
+        if self.capture is not None:
+            self.capture.record(step, RejectedPreview(code=code, issues=issues))
+        return self.finish(code=code, issues=issues)
 
     def _event(self, step: TraceStep) -> TraceStepEvent:
         """Serialize the owned DTO rather than exposing mutable recorder state."""

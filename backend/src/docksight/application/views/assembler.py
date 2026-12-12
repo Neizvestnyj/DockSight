@@ -1,6 +1,7 @@
 from collections.abc import Awaitable, Callable
 
 from docksight.application.diagnostics.context import EvidenceContext
+from docksight.application.diagnostics.restart_review import RestartReview
 from docksight.application.ports.state import ActionOrigin
 from docksight.application.views.schemas import (
     ActionRecommendation,
@@ -29,7 +30,13 @@ class ViewAssembler:
         self.prepare = prepare
 
     async def build(
-        self, proposal: DiagnosisProposal, context: EvidenceContext, actor: str, origin: ActionOrigin | None = None
+        self,
+        proposal: DiagnosisProposal,
+        context: EvidenceContext,
+        actor: str,
+        origin: ActionOrigin | None = None,
+        *,
+        restart_review: RestartReview | None = None,
     ) -> DiagnosisResponse:
         """Validate references and assemble cards without trusting model-supplied runtime values."""
         cards = _target_cards(proposal.widgets, context)
@@ -51,6 +58,8 @@ class ViewAssembler:
         if any(ref not in context.evidence for ref in references):
             raise DockSightError("invalid_evidence", "Diagnosis references unknown evidence", ErrorKind.DEPENDENCY)
         widgets = [await self._card(card, context, actor, origin) for card in cards]
+        widgets = _reviewed_widgets(widgets, restart_review)
+        references = list(dict.fromkeys([*references, *(ref for card in widgets for ref in card.evidence_ids)]))
 
         return DiagnosisResponse(
             summary=proposal.summary,
@@ -71,7 +80,7 @@ class ViewAssembler:
         snapshot = _container_snapshot(card.evidence_ids, context)
         if card.widget_type == "container_status":
             actions, actions_code = await self._actions(actor, snapshot, origin)
-            suggested = next((action for action in actions if action.operation == card.action), None)
+            suggested = _suggested_action(actions, card.action, snapshot)
             return ContainerStatusCard(
                 snapshot=snapshot,
                 evidence_ids=card.evidence_ids,
@@ -112,6 +121,20 @@ class ViewAssembler:
         except DockSightError as exc:
             return [], exc.code
         return actions, None
+
+
+def _reviewed_widgets(widgets: list[Widget], review: RestartReview | None) -> list[Widget]:
+    """Apply the exact-container review after the server prepares permitted actions."""
+    if review is None:
+        return widgets
+    return [review.apply(card) if isinstance(card, ContainerStatusCard) else card for card in widgets]
+
+
+def _suggested_action(
+    actions: list[ActionView], operation: Operation | None, snapshot: ContainerSnapshot
+) -> ActionView | None:
+    """Link recommendations only when preparation confirms the observed lifecycle."""
+    return next((action for action in actions if action.operation == operation and action.matches(snapshot)), None)
 
 
 def _target_cards(proposed: list[WidgetProposal], context: EvidenceContext) -> list[WidgetProposal]:

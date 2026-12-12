@@ -1,11 +1,13 @@
 import asyncio
 from collections.abc import AsyncGenerator
+from datetime import datetime
 from uuid import uuid4
 
 import pytest
 
 from docksight.adapters.outbound.memory.investigations import MemoryInvestigations
 from docksight.adapters.outbound.memory.turns import MemoryTurnStore
+from docksight.application.diagnostics.debug_trace import fingerprint
 from docksight.application.events import TurnEvent
 from docksight.application.investigations.contracts import (
     AcceptedTurn,
@@ -13,6 +15,7 @@ from docksight.application.investigations.contracts import (
     QuestionTurn,
     SavedTurn,
     StartTurn,
+    TurnOutcome,
 )
 from docksight.application.investigations.errors import StorageError
 from docksight.application.investigations.ports import SelectedDiagnostics
@@ -60,7 +63,7 @@ class ControlledDiagnostics:
         self.leases -= 1
 
 
-async def setup_runner() -> tuple[TurnRunner, StartTurn, ControlledDiagnostics]:
+async def setup_runner(*, debug: bool = False) -> tuple[TurnRunner, StartTurn, ControlledDiagnostics]:
     """Construct real memory stores and one controlled diagnostic selection."""
     archive = MemoryInvestigations()
     service = Investigations(archive, lambda: {"local"}, Redactor())
@@ -72,11 +75,61 @@ async def setup_runner() -> tuple[TurnRunner, StartTurn, ControlledDiagnostics]:
         """Resolve the test worker without a catalog call."""
         return SelectedDiagnostics(source, None)
 
-    runner = TurnRunner(service, MemoryTurnStore(archive), select, Redactor(), shutdown_timeout=0)
+    runner = TurnRunner(
+        service, MemoryTurnStore(archive), select, Redactor(), shutdown_timeout=0, model_debug_trace=debug
+    )
     command = StartTurn(
         QuestionTurn(investigation_id=identity, submission_id=str(uuid4()), expected_revision=0, query="Inspect")
     )
     return runner, command, source
+
+
+async def test_debug_preview_is_available_after_commit_before_publication(monkeypatch: pytest.MonkeyPatch) -> None:
+    runner, command, source = await setup_runner(debug=True)
+    session = fingerprint("synthetic-session")
+    committed, publish = asyncio.Event(), asyncio.Event()
+    original = runner.turns.finish
+
+    async def finish(actor: str, turn: str, outcome: TurnOutcome, now: datetime) -> SavedTurn:
+        """Delay runner notification after the authoritative terminal write completes."""
+        saved = await original(actor, turn, outcome, now)
+        committed.set()
+        await publish.wait()
+        return saved
+
+    monkeypatch.setattr(runner.turns, "finish", finish)
+    try:
+        receipt = await runner.submit("alice", command, "req", debug_session=session)
+        key, turn = receipt.debug_trace_key, receipt.snapshot.id
+        assert key is not None
+        await source.started.wait()
+        assert await runner.consume_debug("alice", turn, session, key) is None
+        source.release.set()
+        await committed.wait()
+        result = await runner.consume_debug("alice", turn, session, key)
+        assert result is not None and result.turn_id == turn
+        assert await runner.consume_debug("alice", turn, session, key) is None
+        replay = await runner.submit("alice", command, "replayed", debug_session=session)
+        assert not replay.created and replay.debug_trace_key is None and source.calls == 1
+    finally:
+        publish.set()
+        await runner.close()
+
+
+async def test_debug_capacity_exhaustion_preserves_original_admission_digest() -> None:
+    runner, command, source = await setup_runner(debug=True)
+    session = fingerprint("synthetic-session")
+    for _ in range(16):
+        assert runner.debug.create("alice", command.root.investigation_id, str(uuid4()), session) is not None
+    try:
+        accepted = await runner.submit("alice", command, "req", debug_session=session)
+        assert accepted.created and accepted.debug_trace_key is None
+        saved = await runner.turns.submission("alice", command.root.submission_id, runner.digest(command))
+        assert saved is not None and saved.id == accepted.snapshot.id
+        await source.started.wait()
+        assert source.calls == 1
+    finally:
+        await runner.close()
 
 
 async def test_observer_disconnect_detaches_and_receipt_replays_without_work() -> None:
@@ -99,14 +152,17 @@ async def test_observer_disconnect_detaches_and_receipt_replays_without_work() -
 
 
 async def test_explicit_stop_cancels_owned_work_and_releases_scope() -> None:
-    runner, command, source = await setup_runner()
+    runner, command, source = await setup_runner(debug=True)
+    session = fingerprint("synthetic-session")
     try:
-        accepted = await runner.submit("alice", command, "request")
+        accepted = await runner.submit("alice", command, "request", debug_session=session)
         await source.started.wait()
         saved = await runner.cancel("alice", accepted.snapshot.id)
         assert saved.state == "stopped" and source.calls == 1
         assert source.leases == 0
         assert (await runner.cancel("alice", saved.id)).state == "stopped"
+        key = accepted.debug_trace_key
+        assert key is not None and await runner.consume_debug("alice", saved.id, session, key) is not None
     finally:
         await runner.close()
 
@@ -143,12 +199,14 @@ async def test_cancelled_http_after_acceptance_still_registers_owned_worker(monk
 
 
 async def test_shutdown_interrupts_owned_work() -> None:
-    runner, command, source = await setup_runner()
-    saved = (await runner.submit("alice", command, "request")).snapshot
+    runner, command, source = await setup_runner(debug=True)
+    receipt = await runner.submit("alice", command, "request", debug_session=fingerprint("synthetic-session"))
+    saved = receipt.snapshot
+    assert receipt.debug_trace_key is not None
     await source.started.wait()
     await runner.close()
     assert (await runner.investigations.archive.read_turn("alice", saved.id)).state == "interrupted"
-    assert source.leases == 0
+    assert source.leases == 0 and runner.debug.capture(saved.id) is None
 
 
 async def test_registration_failure_saves_failure_and_releases_reserved_capacity(
@@ -286,7 +344,7 @@ async def test_shutdown_waits_for_inflight_acceptance_registration(monkeypatch: 
 async def test_terminal_storage_failure_never_publishes_success_and_closes_admission(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runner, command, source = await setup_runner()
+    runner, command, source = await setup_runner(debug=True)
 
     async def unavailable(*args: object, **kwargs: object) -> None:
         """Reject the final write so the buffered answer cannot be published."""
@@ -294,7 +352,9 @@ async def test_terminal_storage_failure_never_publishes_success_and_closes_admis
 
     monkeypatch.setattr(runner.turns, "finish", unavailable)
     try:
-        saved = (await runner.submit("alice", command, "req")).snapshot
+        receipt = await runner.submit("alice", command, "req", debug_session=fingerprint("synthetic-session"))
+        saved = receipt.snapshot
+        assert receipt.debug_trace_key is not None and runner.debug.capture(saved.id) is not None
         await source.started.wait()
         source.release.set()
         observed = []
@@ -303,6 +363,7 @@ async def test_terminal_storage_failure_never_publishes_success_and_closes_admis
                 observed.append(item)
         assert all(item.answer is None and item.state == "running" for item in observed)
         assert (await runner.investigations.archive.read_turn("alice", saved.id)).state == "running"
+        assert not runner.debug_available and runner.debug.capture(saved.id) is None
         with pytest.raises(StorageError):
             await runner.submit("alice", command, "req")
     finally:

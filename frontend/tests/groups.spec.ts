@@ -34,6 +34,24 @@ test('diagnoses the whole Compose project and preserves its historical group obs
   await report.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `test-results/${info.project.name}-compose-group.png` });
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  const member = page.getByRole('region', { name: 'Observation sources' }).getByRole('group', { name: 'checkout-api' });
+  const observation = page.getByRole('region', { name: 'Evidence observation' });
+  for (const [label, source] of [
+    [/^State/, 'Docker inspect'],
+    [/^Logs/, 'Docker logs'],
+  ] as const) {
+    const button = member.getByRole('button', { name: label });
+    await button.scrollIntoViewIfNeeded();
+    const before = await button.boundingBox();
+    await button.click();
+    await expect(button).toBeFocused();
+    await expect(button).toHaveAttribute('aria-pressed', 'true');
+    await expect(observation.getByRole('heading')).toHaveText(`checkout-api · ${source}`);
+    await expect(observation).toHaveClass(/\blinked\b/);
+    await expect(observation).not.toHaveClass(/\blinked\b/);
+    await expect(button).toHaveAttribute('aria-pressed', 'true');
+    expect((await button.boundingBox())!.y).toBeCloseTo(before!.y);
+  }
   await chooseOption(await openScope(page), 'all');
   await expect(report.locator('.group-member')).toHaveCount(6);
   await expect(page.getByRole('textbox')).toHaveValue('Keep this follow-up draft');
@@ -189,9 +207,10 @@ test('sends an authenticated exact group target and retries its original scope a
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   const sources = page.getByRole('region', { name: 'Observation sources' });
   const member = sources.getByRole('group', { name: 'migration-runner', exact: true });
-  await member.getByRole('button', { name: /^Logs/ }).click();
+  const logs = member.getByRole('button', { name: /^Logs/ });
+  await logs.click();
   await expect(page.getByRole('region', { name: 'Evidence observation' })).toContainText('migration-runner');
-  await expect(page.getByRole('region', { name: 'Evidence observation' })).toBeFocused();
+  await expect(logs).toBeFocused();
   await sources.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `test-results/${info.project.name}-group-sources.png` });
 });

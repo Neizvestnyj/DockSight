@@ -11,11 +11,20 @@ from pydantic import SecretStr
 
 from docksight.application.views.schemas import DiagnosisResponse
 from docksight.bootstrap import Settings
-from tests.integration.live_e2e.cases import CASES, Case
+from tests.integration.live_e2e.cases import CASES, HOST_CONTEXT_CASE, Case
 from tests.integration.live_e2e.checks import check_language, check_narrative, check_selection
+from tests.integration.live_e2e.conftest import _cases_for
 from tests.integration.live_e2e.lab import OWNER_LABEL, ROOT, ComposeLab, require_owner, run_command
 from tests.integration.live_e2e.server import live_api, local_model_url, require_local_models
 from tests.integration.live_e2e.test_browser import _run_browser
+
+
+def test_dense_host_case_is_selected_only_for_saved_turn_http_observation() -> None:
+    cases = [HOST_CONTEXT_CASE.name]
+    assert _cases_for("test_live_host_overview_context", cases) == [HOST_CONTEXT_CASE]
+    assert _cases_for("test_live_diagnosis", cases) == []
+    assert _cases_for("test_live_browser", cases) == []
+    assert HOST_CONTEXT_CASE.nginx_replicas == 21
 
 
 def test_bare_host_case_does_not_request_the_choice_required_for_named_ambiguity() -> None:
@@ -140,7 +149,9 @@ def test_language_check_preserves_observed_logs_without_requiring_their_translat
             "summary": "Контейнер завершился. Причина пока неизвестна." if language == "ru" else "The worker exited.",
             "uncertain": True,
             "cause": {
-                "immediate": f"Ошибка запуска: {observed}." if language == "ru" else message,
+                "immediate": f"Ошибка запуска: {observed}."
+                if language == "ru"
+                else f"The startup log reports: {observed}.",
                 "unknowns": [f"Точная причина в логах не указана однозначно (только фраза '{message}')."]
                 if language == "ru"
                 else ["The underlying cause remains unknown."],
@@ -159,6 +170,60 @@ def test_language_check_preserves_observed_logs_without_requiring_their_translat
         }
     )
     check_narrative(answer, language, ())
+
+
+def _narrative_with_startup_logs(immediate: str, language: str) -> DiagnosisResponse:
+    """Build a host narrative with the observed messages from two failed containers."""
+    messages = (
+        (
+            "backend",
+            "DatabaseConnectionError: PostgreSQL connection refused at 127.0.0.1:5432 during startup migration",
+        ),
+        ("standalone", "StandaloneStartupError: startup failed"),
+    )
+    return DiagnosisResponse.model_validate(
+        {
+            "summary": "Два контейнера завершили работу." if language == "ru" else "Two containers stopped.",
+            "uncertain": True,
+            "cause": {"immediate": immediate, "unknowns": [], "evidence_ids": ["e1"]},
+            "evidence": [],
+            "widgets": [
+                {
+                    "widget_type": "log_anomalies",
+                    "host": "e2e",
+                    "container_id": container,
+                    "evidence_ids": ["e1"],
+                    "logs": {"entries": [{"timestamp": None, "message": message}], "truncated": False},
+                }
+                for container, message in messages
+            ],
+        }
+    )
+
+
+def test_russian_narrative_accepts_observed_log_excerpts_and_docker_state() -> None:
+    answer = _narrative_with_startup_logs(
+        "Контейнеры exited \u0441 кодом выхода 1 из-за ошибок при запуске: "
+        "DatabaseConnectionError (PostgreSQL connection refused) и StandaloneStartupError.",
+        "ru",
+    )
+    check_narrative(answer, "ru", ())
+
+
+@pytest.mark.parametrize(
+    ("immediate", "language"),
+    [
+        ("The containers failed at startup из-за ошибок (PostgreSQL connection refused).", "ru"),
+        ("DatabaseConnectionError: PostgreSQL connection refused at 127.0.0.1:5432 during startup migration", "en"),
+        ("exited: DatabaseConnectionError (PostgreSQL connection refused), StandaloneStartupError.", "en"),
+        ("Сбой (connection refuse).", "ru"),
+        ("Сбой OtherServiceStartupError.", "ru"),
+        ("Сбой unexited.", "ru"),
+    ],
+)
+def test_narrative_rejects_wrong_language_and_evidence_without_prose(immediate: str, language: str) -> None:
+    with pytest.raises(AssertionError, match="language"):
+        check_narrative(_narrative_with_startup_logs(immediate, language), language, ())
 
 
 @pytest.mark.parametrize("url", ["http://127.0.0.1:11434", "http://localhost:11434/", "http://[::1]:11434"])
@@ -222,7 +287,7 @@ def test_unscoped_fixture_scales_nginx_only_when_it_is_selected(
 ) -> None:
     lab = object.__new__(ComposeLab)
     lab.owner, lab.project = "own-run", "host-project"
-    lab.case = Case("host-fixture", services, group=True, spelling="unscoped")
+    lab.case = Case("host-fixture", services, group=True, spelling="unscoped", nginx_replicas=21)
     lab.client = Mock()
     lab.client.containers.list.return_value = []
     calls: list[list[str]] = []
@@ -234,6 +299,8 @@ def test_unscoped_fixture_scales_nginx_only_when_it_is_selected(
     monkeypatch.setattr("tests.integration.live_e2e.lab.run_command", capture)
     lab._compose(lab.project, services)
     assert ("--scale" in calls[0]) is ("nginx" in services)
+    if "nginx" in services:
+        assert calls[0][calls[0].index("--scale") + 1] == "nginx=21"
 
 
 @pytest.mark.parametrize("field", ["remote_model", "remote_host"])

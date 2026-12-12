@@ -1,7 +1,8 @@
 import controlStyles from '../../../shared/ui/Controls.module.css';
+import type { Ref } from 'react';
 import type { Action, Answer } from '../../../shared/contracts/contracts';
 import { useLocale } from '../../../shared/i18n/locale';
-import { containerWidgetGroups, evidenceResource, widgetSource } from '../model/evidence';
+import { containerWidgetGroups, evidenceResource, widgetSource, type EvidenceInspection } from '../model/evidence';
 import { ContainerEvidence } from './ContainerEvidence';
 import { EvidenceTrail } from './EvidenceTrail';
 import { EvidenceInspector, WidgetCard } from './Widgets';
@@ -11,6 +12,8 @@ import styles from './AnswerGrid.module.css';
 export function AnswerGrid({
   answer,
   selected,
+  inspection,
+  panel,
   inspect,
   review,
   outcomes,
@@ -18,18 +21,22 @@ export function AnswerGrid({
 }: {
   answer: Answer;
   selected: string | null;
-  inspect: (id: string) => void;
+  inspection?: EvidenceInspection;
+  panel: Ref<HTMLElement>;
+  inspect: (id: string, mode?: EvidenceInspection['mode']) => void;
   review: (action: Action) => void;
   outcomes: Record<string, Action>;
   demo: boolean;
 }) {
   const { t } = useLocale();
   const evidence = answer.evidence.find((row) => row.id === selected);
+  const resource = evidence && evidenceResource(evidence, answer);
+  const highlighted = inspection?.id;
   const card = (widget: Answer['widgets'][number], index: number, embedded = false) => (
     <WidgetCard
       key={`${widget.widget_type}-${index}`}
       widget={widget}
-      selected={selected}
+      inspection={inspection}
       evidence={answer.evidence}
       inspect={inspect}
       review={review}
@@ -49,7 +56,10 @@ export function AnswerGrid({
           <ContainerEvidence
             key={group.key}
             group={group}
-            active={group.widgets.some((widget) => widgetSource(widget, answer.evidence) === selected)}
+            active={
+              highlighted !== undefined &&
+              group.widgets.some((widget) => widgetSource(widget, answer.evidence) === highlighted)
+            }
           >
             {group.widgets.map((widget, index) => card(widget, index, true))}
           </ContainerEvidence>
@@ -65,10 +75,13 @@ export function AnswerGrid({
           <h2>{t('Evidence trail')}</h2>
           <span>{t('{count} references', { count: answer.evidence.length })}</span>
         </div>
-        <EvidenceTrail answer={answer} selected={selected} inspect={inspect} />
+        <EvidenceTrail answer={answer} selected={selected} inspect={(id) => inspect(id, 'select')} />
         <EvidenceInspector
           evidence={evidence}
-          resourceName={evidence ? evidenceResource(evidence, answer).name : undefined}
+          resourceName={resource?.name}
+          observedName={resource?.observedName}
+          highlighted={highlighted !== undefined && highlighted === evidence?.id}
+          panel={panel}
         />
         {answer.widgets
           .filter((row) => row.widget_type === 'compose_stack')

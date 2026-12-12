@@ -2,6 +2,7 @@ from typing import Annotated, Final, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PrivateAttr, RootModel, TypeAdapter, model_validator
 
+from docksight.application.diagnostics.debug_trace import DebugCapture
 from docksight.application.diagnostics.trace import TraceStep
 from docksight.application.model_catalog import ModelSelection
 from docksight.application.ports.models import ContextScope
@@ -253,6 +254,16 @@ class AcceptedTurn(FrozenContract):
 
     snapshot: SavedTurn
     created: bool
+    _debug_trace_key: str | None = PrivateAttr(default=None)
+
+    @property
+    def debug_trace_key(self) -> str | None:
+        """Return the ephemeral capability for the admission response header only."""
+        return self._debug_trace_key
+
+    def attach_debug_key(self, key: str | None) -> None:
+        """Keep the capability out of the accepted JSON and logical receipt."""
+        self._debug_trace_key = key
 
 
 class TurnUpdate(FrozenContract):
@@ -332,6 +343,22 @@ class DiagnosticCommand(FrozenContract):
     identity: ModelSelection | None = None
     context: ContextHistory = Field(default_factory=ContextHistory)
     _retained_context: ContextHistory | None = PrivateAttr(default=None)
+    _saved: bool = PrivateAttr(default=False)
+    _debug_capture: DebugCapture | None = PrivateAttr(default=None)
+
+    @property
+    def saved(self) -> bool:
+        """Identify commands whose streamed trace is persisted as ordinary observations."""
+        return self._saved
+
+    @property
+    def debug_capture(self) -> DebugCapture | None:
+        """Return the private debug sink owned by the initiating saved worker."""
+        return self._debug_capture
+
+    def attach_saved_trace(self, capture: DebugCapture | None) -> None:
+        """Bind saved trace processing without adding fields to public command data."""
+        self._saved, self._debug_capture = True, capture
 
     @property
     def retained_context(self) -> ContextHistory | None:

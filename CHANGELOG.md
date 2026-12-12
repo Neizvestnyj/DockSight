@@ -4,6 +4,35 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Date new releases by the latest commit for that version. Version links show the corresponding changes.
 
+## [1.2.0] - 2026-12-12
+
+### Added
+
+- Suggest Restart in the initial diagnosis when current observations support another startup attempt.
+- Add an opt-in model preview for a single request in the browser's diagnostic trace.
+
+### Changed
+
+- Refresh backend and frontend runtime and development dependencies.
+- Rotate automatic host log reads across projects and standalone containers within each severity level. Track skipped
+  and failed reads separately from collected excerpts omitted from the model input.
+- Shorten the HTTP API reference and diagram how to submit, reconnect to, and stop a saved diagnosis.
+
+### Fixed
+
+- Recognize quoted log evidence, Docker state labels, and valid causal wording in local model checks.
+- Explain observed exit codes in diagnoses and container facts. Keep missing healthcheck results neutral for
+  running containers.
+- Review Restart against logs from the current container run and report Docker log collection gaps from the host snapshot.
+- Give saved chat deletion a visible heading, wrap long chat titles, and explain what is removed or retained.
+- Name evidence links by source, briefly highlight the matching observation, and keep source list selections in place.
+- Use visible evidence labels for assistive technology and support trace navigation when scrolling is unavailable.
+- Serve debug availability in saved API browser fixtures without affecting scenario-specific requests.
+
+### Security
+
+- Update ESLint's transitive `cross-spawn` dependency to address a Windows command injection advisory.
+
 ## [1.1.0] - 2026-12-02
 
 ### Added
@@ -434,6 +463,7 @@ Date new releases by the latest commit for that version. Version links show the 
 - Prepared actions are bound to the caller and exact target. Unknown mutation outcomes block conflicting actions.
   Runtime mutations are never retried automatically.
 
+[1.2.0]: https://github.com/Neizvestnyj/DockSight/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Neizvestnyj/DockSight/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Neizvestnyj/DockSight/compare/b7edadae82e4dbb6ee15c84ff77725599f5e7838...v1.0.0
 [0.9.2]: https://github.com/Neizvestnyj/DockSight/compare/e2f3e24f812b4476729d8667b8fc40c00e54184f...b7edadae82e4dbb6ee15c84ff77725599f5e7838

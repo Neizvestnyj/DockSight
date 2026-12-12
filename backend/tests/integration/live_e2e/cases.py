@@ -19,6 +19,7 @@ class Case:
     peer_service: Literal["backend", "database", "database-stopped", "clean-shutdown"] = "backend"
     causal_profile: CausalProfile | None = None
     production_limits: bool = False
+    nginx_replicas: int = 1
 
     @property
     def log_limits(self) -> tuple[int, int]:
@@ -34,6 +35,16 @@ class Case:
         """Ask about the observed namespace or exact ID without suggesting a failure explanation."""
         if self.group:
             return self._group_query(project, language)
+        if self.name == "retryable-startup":
+            return {
+                "ru": f"Что случилось \u0441 контейнером {container_id}?",
+                "en": f"What happened to container {container_id}?",
+            }[language]
+        if self.name == "running-no-healthcheck":
+            return {
+                "ru": f"Каково текущее состояние контейнера {container_id}?",
+                "en": f"What is the current condition of container {container_id}?",
+            }[language]
         if language == "ru":
             return (
                 f"Проверь контейнер {container_id}. Объясни, что случилось и что пока неизвестно. "
@@ -83,6 +94,14 @@ FOLLOW_UP_SHUTDOWN_CASE: Final = Case(
 )
 FOLLOW_UP_CASES: Final = (FOLLOW_UP_CASE, FOLLOW_UP_NOISY_CASE, FOLLOW_UP_SHUTDOWN_CASE)
 
+HOST_CONTEXT_CASE: Final = Case(
+    "host-26-context",
+    ("backend", "grafana", "bootstrap-retry", "nginx"),
+    group=True,
+    spelling="unscoped",
+    nginx_replicas=21,
+)
+
 CASES: Final = (
     Case("compose-healthy", ("nginx",), group=True, production_limits=True),
     Case("compose-explicit", ("backend", "grafana", "nginx"), group=True, explicit=True),
@@ -91,14 +110,22 @@ CASES: Final = (
     Case("compose-spaced", ("backend", "grafana", "nginx"), group=True, spelling="spaced"),
     Case("compose-cyrillic", ("backend", "grafana", "nginx"), group=True, spelling="cyrillic"),
     Case("compose-ambiguous", ("backend", "grafana", "nginx"), group=True, spelling="ambiguous"),
-    Case("compose-unscoped", ("backend", "grafana", "nginx", "database-stopped"), group=True, spelling="unscoped"),
+    Case(
+        "compose-unscoped",
+        ("backend", "grafana", "nginx", "database-stopped"),
+        group=True,
+        spelling="unscoped",
+        nginx_replicas=16,
+    ),
     Case("oom", ("oom",), causal_profile="oom", production_limits=True),
     Case("crash-loop", ("crash",)),
+    Case("retryable-startup", ("bootstrap-retry",), causal_profile="retryable_startup"),
     Case("truncated-logs", ("logs",)),
     Case("unknown-exit", ("unknown",), causal_profile="unknown_exit", production_limits=True),
     Case("clean-shutdown", ("clean-shutdown",), causal_profile="clean_shutdown", production_limits=True),
     Case("unhealthy", ("unhealthy",), causal_profile="running_unhealthy", production_limits=True),
     Case("running-history", ("database-current",), causal_profile="running_history", production_limits=True),
+    Case("running-no-healthcheck", ("quiet",), causal_profile="running_no_healthcheck", production_limits=True),
 )
 
 SUITES: Final = {
@@ -108,6 +135,8 @@ SUITES: Final = {
         "clean-shutdown",
         "unhealthy",
         "running-history",
+        "running-no-healthcheck",
+        "retryable-startup",
         "compose-follow-up-noisy",
         "compose-follow-up-shutdown",
     ),

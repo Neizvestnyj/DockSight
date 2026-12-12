@@ -8,6 +8,7 @@ import { X } from 'lucide-react';
 import type { Container } from '../contracts/contracts';
 import styles from './Status.module.css';
 import localStyles from './Modal.module.css';
+import { Hint } from './Hint';
 
 /** Pair a semantic status color with readable text rather than relying on color alone. */
 export function Status({ state, action = false }: { state: string; action?: boolean }) {
@@ -56,6 +57,30 @@ export function HealthFact(observation: HealthObservation) {
         <HealthStatus {...observation} />
       </dd>
     </dl>
+  );
+}
+
+/** Explain process exit codes next to the observed value after a container exits. */
+export function ExitCodeFact({ state, exit_code }: Pick<Container, 'state' | 'exit_code'>) {
+  const { t } = useLocale();
+  const label = t('Exit code');
+  return (
+    <div>
+      <dt>
+        {state === 'exited' ? (
+          <Hint label={t('About exit codes')} control={label}>
+            {t(
+              'By convention, code 0 indicates successful completion and a nonzero code indicates an unsuccessful exit. The specific meaning depends on the program.',
+            )}
+          </Hint>
+        ) : (
+          label
+        )}
+      </dt>
+      <dd className={state === 'exited' && exit_code !== 0 ? `negative ${feedbackStyles.negative}` : undefined}>
+        {exit_code}
+      </dd>
+    </div>
   );
 }
 

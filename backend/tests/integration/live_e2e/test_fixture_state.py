@@ -6,6 +6,7 @@ from docksight.application.views.schemas import DiagnosisResponse
 from tests.integration.live_e2e.cases import Case
 from tests.integration.live_e2e.checks import _check_logs
 from tests.integration.live_e2e.lab import OWNER_LABEL, ComposeLab
+from tests.integration.live_e2e.workloads import is_ready, validate_failures
 
 
 @pytest.mark.parametrize("owner", [None, "another-run"])
@@ -37,6 +38,14 @@ def test_peer_validation_rejects_an_abnormal_exit_even_with_a_shutdown_log() -> 
     row.logs.return_value = b"LOG: database system is shut down\n"
     with pytest.raises(RuntimeError, match="failure"):
         lab._wait_ready({"clean-shutdown": row})
+
+
+def test_retryable_startup_fixture_requires_the_restart_condition_in_its_log() -> None:
+    row = Mock(attrs={"State": {"Status": "exited", "ExitCode": 1, "OOMKilled": False}})
+    row.logs.return_value = b"Startup failed\n"
+    assert is_ready("bootstrap-retry", row)
+    with pytest.raises(RuntimeError, match="required workload was not reproduced"):
+        validate_failures({"bootstrap-retry": row})
 
 
 def test_slow_diagnosis_can_verify_collected_lines_older_than_the_latest_hundred_probes() -> None:

@@ -8,7 +8,7 @@ import type { MessageKey } from '../../../shared/i18n/messages';
 import { bytes, utc } from '../../../shared/lib/format';
 import { useLocale } from '../../../shared/i18n/locale';
 import { EnvironmentContent, LogContent } from './RuntimeContent';
-import { HealthFact, Status } from '../../../shared/ui/ui';
+import { ExitCodeFact, HealthFact, Status } from '../../../shared/ui/ui';
 import { Hint } from '../../../shared/ui/Hint';
 import { useContainerRead, type RuntimeRead } from '../model/useContainerRead';
 import widgetStyles from '../../../shared/ui/Widget.module.css';
@@ -60,18 +60,7 @@ export function ContainerView({
           </div>
           <HealthFact state={state.state} health={state.health} last_healthcheck={state.last_healthcheck} />
           <dl className={`${factStyles['fact-strip']} fact-strip ${styles['runtime-lifecycle']}`}>
-            <div>
-              <dt>{t('Exit code')}</dt>
-              <dd
-                className={
-                  state.state === 'exited' && state.exit_code !== 0
-                    ? `negative ${feedbackStyles['negative']}`
-                    : undefined
-                }
-              >
-                {state.exit_code}
-              </dd>
-            </div>
+            <ExitCodeFact state={state.state} exit_code={state.exit_code} />
             <div>
               <dt>{t('OOM killed')}</dt>
               <dd>{t(state.oom_killed ? 'Yes' : 'No')}</dd>

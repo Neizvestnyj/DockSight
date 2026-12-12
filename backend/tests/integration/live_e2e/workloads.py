@@ -2,8 +2,13 @@ from typing import Final
 
 from docker.models.containers import Container
 
+RETRY_STARTUP_LOG: Final = (
+    "First-run initialization completed and saved progress. The next start can resume from the saved marker."
+)
+
 FAILURES: Final = {
     "backend": (1, False, "DatabaseConnectionError"),
+    "bootstrap-retry": (1, False, RETRY_STARTUP_LOG),
     "grafana": (1, False, "could not find Chat Id"),
     "oom": (137, True, "Starting a 256 MiB allocation"),
     "unknown": (137, False, "Worker ended without recording"),
@@ -19,7 +24,7 @@ def is_ready(name: str, row: Container) -> bool:
         return state["Status"] == "exited"
     if name == "crash":
         return row.attrs["RestartCount"] >= 2
-    if name in {"logs", "database", "database-current"}:
+    if name in {"logs", "database", "database-current", "quiet"}:
         return state["Status"] == "running" and row.exec_run(["test", "-f", "/tmp/ready"]).exit_code == 0
     return state.get("Health", {}).get("Status") == ("unhealthy" if name == "unhealthy" else "healthy")
 

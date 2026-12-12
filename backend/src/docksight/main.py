@@ -10,7 +10,7 @@ from fastapi.responses import Response
 from docksight.adapters.inbound.http.auth import AuthenticationError, HttpAuthentication
 from docksight.adapters.inbound.http.auth_routes import build_auth_router
 from docksight.adapters.inbound.http.errors import error_response, install_errors, status_code
-from docksight.adapters.inbound.http.investigations import build_investigations_router
+from docksight.adapters.inbound.http.investigations import build_investigations_router, build_model_debug_router
 from docksight.adapters.inbound.http.middleware import BodyLimit
 from docksight.adapters.inbound.http.routes import build_router
 from docksight.bootstrap import Components, Settings, build_components
@@ -54,6 +54,7 @@ def create_app(settings: Settings | None = None, components: Components | None =
         )
     )
     app.include_router(build_investigations_router(services.investigations, services.runner, auth))
+    app.include_router(build_model_debug_router(services.runner))
     app.include_router(build_auth_router(auth))
 
     @app.middleware("http")

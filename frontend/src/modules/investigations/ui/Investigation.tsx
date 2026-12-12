@@ -10,13 +10,21 @@ import {
   type MessageKey,
 } from '../../../shared/i18n/messages';
 import { useLocale } from '../../../shared/i18n/locale';
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowRight, ArrowUpRight, Check, LoaderCircle, Terminal, TriangleAlert } from 'lucide-react';
 import { targetKey } from '../../../shared/contracts/contracts';
-import type { Action, Container, DiagnosticTarget, GroupTarget } from '../../../shared/contracts/contracts';
+import type {
+  Action,
+  Answer,
+  Container,
+  DiagnosticTarget,
+  Evidence,
+  GroupTarget,
+} from '../../../shared/contracts/contracts';
 import type { Transport } from '../../../shared/contracts/transport';
 import type { SavedTurn } from '../../../shared/contracts/investigation-contracts';
 import type { ModelSelection } from '../../../shared/contracts/model-contracts';
+import { evidenceResource, type EvidenceInspection } from '../model/evidence';
 import { useQuestionView } from '../model/useQuestionView';
 import type { Turn } from '../model/turns';
 import { ActionReview } from '../../actions';
@@ -30,6 +38,8 @@ import { GroupClarification } from './GroupClarification';
 import { HostOverview } from './HostOverview';
 import { utc } from '../../../shared/lib/format';
 import styles from './Investigation.module.css';
+
+const EVIDENCE_HIGHLIGHT_MS = 2500;
 
 interface Props {
   investigation: ReturnType<typeof useInvestigation>;
@@ -45,6 +55,7 @@ interface Props {
   target?: DiagnosticTarget;
   searchTurn?: SavedTurn;
   active?: boolean;
+  debugScope?: string;
   openExample?: () => void;
 }
 
@@ -63,13 +74,14 @@ export function Investigation({
   target,
   searchTurn,
   active = true,
+  debugScope,
   openExample,
 }: Props) {
   const { t } = useLocale();
   const blocked = Boolean(blockedReason);
   const { turns, running, run, chooseTarget, stop } = investigation;
   const { turn, question, chooseView, anchoring, readOnlyAnchor } = useQuestionView(turns, searchTurn, active);
-  const [reference, setReference] = useState<string | null>(null);
+  const { inspection, selected, inspect, panel } = useEvidenceInspection(turn, active);
   const [review, setReview] = useState<Action | null>(null);
   const [outcomes, setOutcomes] = useState<Record<string, Action>>({});
   const [keys] = useState(() => new Map<string, string>());
@@ -77,7 +89,6 @@ export function Investigation({
   const displayedQuery = queryText();
   const localError = turn?.errorSource === 'client' && turn.error;
   const errorMessage = localizedError();
-  const selected = selectedEvidence();
   const narrative = (text: string) => (demo && isMessageKey(text) ? t(text) : text);
 
   /** Translate only a known Demo query, leaving operator text verbatim. */
@@ -98,29 +109,18 @@ export function Investigation({
           : turn?.error;
   }
 
-  /** Resolve the selected evidence within the retained answer. */
-  function selectedEvidence() {
-    return answer?.evidence.find((row) => row.id === reference) ?? answer?.evidence[0];
-  }
-
-  /** Move keyboard focus with the selected source so the evidence chain works without a pointer. */
-  function inspect(id: string) {
-    setReference(id);
-    for (const card of document.querySelectorAll<HTMLElement>('[data-evidence-id]')) {
-      if (card.dataset.evidenceId === id)
-        card.querySelector<HTMLButtonElement>('[data-log-toggle][aria-expanded="false"]')?.click();
-    }
-    const panel = document.getElementById('evidence-observation');
-    panel?.focus({ preventScroll: true });
-    panel?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-  }
-
   /** Submit one host-bound query and keep its text available for a manual retry. */
-  function submit(query: string, target?: DiagnosticTarget) {
+  function submit(query: string, target?: DiagnosticTarget, debugOptIn = false) {
     if (blocked) return;
     chooseView();
-    void run(query, false, target);
+    void run(query, false, target, debugOptIn);
     if (demo) setDraft('');
+  }
+
+  /** Clear a one-time preview when the operator chooses a different question in this archive. */
+  function navigateQuestion(id?: string) {
+    if ((id ?? turns.at(-1)?.id) !== turn?.id) investigation.discardDebug?.();
+    chooseView(id);
   }
 
   /** Start an explicit scope-specific turn while retaining the operator's unrelated draft and history. */
@@ -288,15 +288,7 @@ export function Investigation({
                   .filter((row) => row.kind === 'container' || row.kind === 'logs')
                   .slice(0, 3)
                   .map((row) => (
-                    <button
-                      className={`evidence-link ${controlStyles['evidence-link']}`}
-                      key={row.id}
-                      aria-label={t(row.kind === 'logs' ? 'View log evidence' : 'View container evidence')}
-                      onClick={() => inspect(row.id)}
-                    >
-                      {t(row.kind === 'logs' ? 'Log evidence' : 'Container evidence')}
-                      <ArrowUpRight size={13} />
-                    </button>
+                    <ConclusionEvidenceLink key={row.id} answer={answer} source={row} inspect={inspect} />
                   ))}
                 {!answer.evidence.length && <span>{t('No supporting evidence returned')}</span>}
               </div>
@@ -366,6 +358,7 @@ export function Investigation({
           turn={turn}
           host={host}
           demo={demo}
+          debugPreview={investigation.debugPreview}
         />
         {answer?.group && <GroupReport report={answer.group} evidence={answer.evidence} inspect={inspect} />}
         {answer?.host_overview && (
@@ -379,9 +372,11 @@ export function Investigation({
         )}
         {answer && (
           <AnswerGrid
-            key={`answer-${turn.id}`}
+            key={`answer-${turn.serverTurnId ?? turn.id}`}
             answer={answer}
             selected={selected?.id ?? null}
+            inspection={inspection}
+            panel={panel}
             inspect={inspect}
             review={setReview}
             outcomes={outcomes}
@@ -400,7 +395,7 @@ export function Investigation({
   /** Return from the matched snapshot to the live end of the investigation. */
   function searchNavigation() {
     return anchoring ? (
-      <button type="button" className={controlStyles['text-button']} onClick={() => chooseView()}>
+      <button type="button" className={controlStyles['text-button']} onClick={() => navigateQuestion()}>
         {t('Back to latest answer')}
       </button>
     ) : null;
@@ -425,7 +420,7 @@ export function Investigation({
             {t('Older answers')}
           </button>
         )}
-        <TurnNavigation turns={turns} saved={Boolean(client.history)} choose={chooseView} />
+        <TurnNavigation turns={turns} saved={Boolean(client.history)} choose={navigateQuestion} />
         {searchNavigation()}
         {turn ? (
           <>
@@ -476,6 +471,7 @@ export function Investigation({
         hasTurn={Boolean(turn)}
         group={group}
         target={target}
+        debugScope={debugScope}
         submit={submit}
         stop={() => void stop()}
       />
@@ -492,5 +488,72 @@ export function Investigation({
         />
       )}
     </>
+  );
+}
+
+/** Keep the selected source and its temporary highlight within the currently displayed attempt. */
+function useEvidenceInspection(turn: Turn | undefined, active: boolean) {
+  const attempt = active ? (turn?.serverTurnId ?? turn?.id) : undefined;
+  const rows = turn?.answer?.evidence;
+  const [selection, setSelection] = useState<{ attempt?: string; id?: string; inspection?: EvidenceInspection }>({
+    attempt,
+  });
+  const panel = useRef<HTMLElement>(null);
+  if (selection.attempt !== attempt) setSelection({ attempt });
+  const current = selection.attempt === attempt ? selection : undefined;
+  const inspection = current?.inspection;
+  const selected = rows?.find((row) => row.id === current?.id) ?? rows?.[0];
+
+  useLayoutEffect(() => {
+    if (!inspection) return;
+    const destination = panel.current;
+    if (inspection.mode === 'navigate' && destination?.dataset.evidenceId === inspection.id) {
+      destination.focus({ preventScroll: true });
+      const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      destination.scrollIntoView?.({ behavior: reduceMotion ? 'instant' : 'smooth', block: 'start' });
+    }
+
+    const timer = window.setTimeout(() => {
+      setSelection((previous) =>
+        previous.inspection === inspection ? { ...previous, inspection: undefined } : previous,
+      );
+    }, EVIDENCE_HIGHLIGHT_MS);
+    return () => window.clearTimeout(timer);
+  }, [inspection]);
+
+  /** Select and highlight the retained observation again on a repeated click. */
+  function inspect(id: string, mode: EvidenceInspection['mode'] = 'navigate') {
+    if (attempt && rows?.some((row) => row.id === id)) setSelection({ attempt, id, inspection: { id, mode } });
+  }
+
+  return { inspection, selected, inspect, panel };
+}
+
+/** Name a retained source with the same resource label used at the destination. */
+function ConclusionEvidenceLink({
+  answer,
+  source,
+  inspect,
+}: {
+  answer: Answer;
+  source: Evidence;
+  inspect: (id: string) => void;
+}) {
+  const { t } = useLocale();
+  const name = evidenceResource(source, answer).observedName;
+  const logs = source.kind === 'logs';
+  const label = name
+    ? t(logs ? 'Log evidence: {name}' : 'Container evidence: {name}', { name })
+    : t(logs ? 'Log evidence' : 'Container evidence');
+  return (
+    <button
+      className={`evidence-link ${controlStyles['evidence-link']}`}
+      type="button"
+      aria-controls="evidence-observation"
+      onClick={() => inspect(source.id)}
+    >
+      {label}
+      <ArrowUpRight size={13} aria-hidden="true" />
+    </button>
   );
 }

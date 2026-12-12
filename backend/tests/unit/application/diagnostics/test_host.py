@@ -189,6 +189,40 @@ async def test_empty_host_has_no_invented_problem_or_log_reads() -> None:
     assert not runtime.reads
 
 
+async def test_host_spends_four_attempts_fairly_within_rank_before_skipping_weaker_members() -> None:
+    runtime, context = HostRuntime(), EvidenceContext()
+    runtime.rows = tuple(
+        replace(
+            runtime.item,
+            id=f"{index:064x}",
+            name=f"worker-{index:02}",
+            state="running" if index >= 24 else "exited",
+            exit_code=int(index < 22),
+            compose_project="peer" if index == 20 else None if index == 21 else "primary",
+        )
+        for index in range(26)
+    )
+    runtime.failures.add(runtime.rows[20].id)
+    tools = DiagnosticTools(runtime, context, "local", inventory=runtime.rows)
+    result = await tools.execute(ToolCall("host", "inspect_host", {}))
+    report = context.host_overview
+    assert report is not None
+    assert (report.total, report.running, report.attention) == (26, 2, 24)
+    assert runtime.reads == [runtime.rows[index].id for index in (0, 20, 21, 1)]
+    assert [row.container_id for row in report.logs] == [row.id for row in runtime.rows[:24]]
+    coverage = {row.container_id: (row.state, row.code) for row in report.logs}
+    assert coverage[runtime.rows[20].id] == ("failed", "runtime_unavailable")
+    failed = result["observations"][1]
+    assert failed["container_id"] == runtime.rows[20].id
+    assert failed["kind"] == "container" and failed["data"]["state"] == "exited"
+    assert coverage[runtime.rows[22].id] == ("not_collected", "host_log_limit")
+    assert sum(state == "not_collected" for state, _ in coverage.values()) == 20
+    for index in (9, 25):
+        await tools.execute(ToolCall(str(index), "get_container_logs", {"container_id": runtime.rows[index].id}))
+    assert runtime.reads[-2:] == [runtime.rows[index].id for index in (9, 25)]
+    assert [row.state for row in report.logs].count("collected") == 5
+
+
 @pytest.mark.parametrize("recovered", [False, True])
 async def test_later_log_reads_update_host_coverage_and_survive_omitted_widgets(recovered: bool) -> None:
     runtime, context = HostRuntime(), EvidenceContext()

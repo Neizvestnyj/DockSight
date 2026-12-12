@@ -1,6 +1,10 @@
 import runpy
+import sys
+import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import cast
+from unittest.mock import Mock
 
 import pytest
 
@@ -29,3 +33,26 @@ def test_opt_in_startup_history_fills_one_bounded_automatic_log_read(
     assert batch.truncated
     retained_bytes = sum(len(timestamp) + len(row.message.encode()) + 2 for row in batch.entries)
     assert 3800 <= retained_bytes <= 4096
+
+
+def test_bootstrap_retry_saves_initialization_then_resumes_on_next_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    namespace = runpy.run_path(str(ROOT / "examples/live-e2e/workload.py"))
+    run = cast(Callable[[], None], namespace["main"])
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["workload.py", "bootstrap-retry"])
+    with pytest.raises(SystemExit) as failure:
+        run()
+    assert failure.value.code == 1
+    assert (tmp_path / "initialization.complete").is_file()
+    assert not (tmp_path / "ready").exists()
+    output = capsys.readouterr().out
+    assert "First-run initialization completed" in output and "The next start can resume" in output
+
+    with monkeypatch.context() as patch:
+        patch.setattr(time, "sleep", Mock(side_effect=RuntimeError("reached the ready loop")))
+        with pytest.raises(RuntimeError, match="reached the ready loop"):
+            run()
+    assert (tmp_path / "ready").is_file()
+    assert "Startup resumed" in capsys.readouterr().out

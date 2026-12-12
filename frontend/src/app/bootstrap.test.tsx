@@ -8,7 +8,7 @@ import { Connection } from '../modules/session/ui/Connection';
 import { connectApi } from './bootstrap/connectApi';
 import { LocaleProvider } from './providers/LocaleProvider';
 import { DemoClient, demoSystemStatus } from '../infrastructure/demo/demo';
-import type { InvestigationDetail } from '../shared/contracts/investigation-contracts';
+import type { InvestigationDetail, InvestigationView, SavedTurn } from '../shared/contracts/investigation-contracts';
 
 afterEach(() => {
   cleanup();
@@ -145,6 +145,110 @@ it('restores a cookie-owned archive and keeps a removed host readable without su
   expect(screen.getByRole('button', { name: 'Investigate' })).toBeDisabled();
   expect(created).not.toHaveBeenCalled();
   expect(demo).not.toHaveBeenCalled();
+});
+
+it('keeps the debug opt-in through first-draft creation and resets it after keyboard submission', async () => {
+  const timestamp = '2026-11-04T12:00:00Z';
+  const workspace = { revision: 0, draft: '', target: null, selected_container: null, view: 'diagnostics' as const };
+  const prior: InvestigationDetail = {
+    id: crypto.randomUUID(),
+    host: 'local',
+    title: 'Previous investigation',
+    created_at: timestamp,
+    updated_at: timestamp,
+    active_turn_id: null,
+    turn_count: 1,
+    workspace: { ...workspace, draft: 'Previous draft' },
+    turns: { items: [], next_cursor: null },
+  };
+  const preferences = { revision: 0, last_investigation_id: prior.id, host: 'local', model: null };
+  let release!: () => void;
+  let opened!: InvestigationView;
+  const create = vi.spyOn(ApiClient.prototype, 'createInvestigation').mockImplementation((id, host) => {
+    opened = {
+      id,
+      host,
+      title: '',
+      created_at: timestamp,
+      updated_at: timestamp,
+      active_turn_id: null,
+      turn_count: 0,
+      workspace,
+    };
+    return new Promise((resolve) => {
+      release = () => resolve(opened);
+    });
+  });
+  vi.spyOn(ApiClient.prototype, 'session').mockResolvedValue({
+    actor: 'operator',
+    expires_at: timestamp,
+    csrf_token: 'c'.repeat(43),
+  });
+  vi.spyOn(ApiClient.prototype, 'modelDebugAvailable').mockResolvedValue(true);
+  vi.spyOn(ApiClient.prototype, 'actorWorkspace').mockResolvedValue(preferences);
+  vi.spyOn(ApiClient.prototype, 'saveActorWorkspace').mockImplementation(async (_revision, changes) => ({
+    ...preferences,
+    ...changes,
+  }));
+  vi.spyOn(ApiClient.prototype, 'saveWorkspace').mockImplementation(async (_id, revision, changes) => ({
+    ...workspace,
+    ...changes,
+    revision: revision + 1,
+  }));
+  vi.spyOn(ApiClient.prototype, 'investigation').mockImplementation(async (id) =>
+    id === prior.id ? prior : { ...opened, turns: { items: [], next_cursor: null } },
+  );
+  vi.spyOn(ApiClient.prototype, 'hosts').mockResolvedValue([{ id: 'local', name: 'Local Docker' }]);
+  vi.spyOn(ApiClient.prototype, 'investigations').mockResolvedValue({ items: [], next_cursor: null });
+  vi.spyOn(ApiClient.prototype, 'containers').mockResolvedValue([]);
+  vi.spyOn(ApiClient.prototype, 'systemStatus').mockResolvedValue(demoSystemStatus('local'));
+  const start = vi.spyOn(ApiClient.prototype, 'startTurn').mockImplementation(async (id, value) => ({
+    created: true,
+    snapshot: {
+      schema_version: 1,
+      id: crypto.randomUUID(),
+      investigation_id: id,
+      actor: 'operator',
+      host: 'local',
+      submission_id: value.submission_id,
+      request_id: 'accepted',
+      query: 'First question',
+      target: null,
+      model: null,
+      clarification_of: null,
+      resolved_by_turn_id: null,
+      state: 'completed',
+      revision: 1,
+      created_at: timestamp,
+      updated_at: timestamp,
+      finished_at: timestamp,
+      progress: [],
+      progress_truncated: false,
+      trace: [],
+      answer: null,
+      selection: null,
+      error: null,
+    } satisfies SavedTurn,
+  }));
+  render(<App />);
+
+  await screen.findByDisplayValue('Previous draft');
+  const sidebar = screen.getByRole('complementary', { name: 'Host and container inventory' });
+  fireEvent.click(within(sidebar).getByRole('button', { name: 'New investigation' }));
+  await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue(''));
+  const debug = await screen.findByRole('checkbox', { name: 'Debug next request' });
+  fireEvent.click(debug);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'First question' } });
+  await waitFor(() => expect(create).toHaveBeenCalledOnce());
+  expect(screen.getByRole('checkbox', { name: 'Debug next request' })).toBeChecked();
+  release();
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Investigate' })).toBeEnabled());
+  expect(screen.getByRole('checkbox', { name: 'Debug next request' })).toBeChecked();
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', ctrlKey: true });
+  await waitFor(() => expect(start).toHaveBeenCalledOnce());
+  expect(start.mock.calls[0]?.[0]).toBe(opened.id);
+  expect(start.mock.calls[0]?.[3]).toBe(true);
+  expect(await screen.findByRole('checkbox', { name: 'Debug next request' })).not.toBeChecked();
 });
 
 it('clears the raw login input after exchanging it for cookie authority', async () => {

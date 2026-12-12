@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import Sequence
 from dataclasses import replace
@@ -8,6 +9,7 @@ import pytest
 
 from docksight.adapters.outbound.memory.actions import MemoryActions
 from docksight.application.actions import Actions
+from docksight.application.diagnostics import working_context
 from docksight.application.diagnostics.use_case import Diagnostics
 from docksight.application.events import TurnEvent
 from docksight.application.investigations.contracts import ContextHistory, ContextPair, DiagnosticCommand
@@ -99,6 +101,154 @@ class NoisyGroup(DiscoveryRuntime):
         """Keep both log sources available to authoritative cards."""
         last = "Database connection refused" if container_id[0] == "1" else "SECOND_SOURCE_TIMED_OUT"
         return LogBatch((LogEntry("OLDER_NOISE" * 220), LogEntry(last)))
+
+
+_RESTART_LOG = "Setup saved a checkpoint so the next start can resume initialization."
+
+
+class RestartReviewRuntime(DiscoveryRuntime):
+    """Keep the useful retry evidence separate from other failed containers' logs."""
+
+    async def logs(self, host: str, container_id: str, lines: int, max_bytes: int) -> LogBatch:
+        """Only one container has an observed reason to try another start."""
+        message = _RESTART_LOG if container_id == self.rows[0].id else "The upstream dependency remains unavailable."
+        return LogBatch((LogEntry(message, self.item.observed_at),))
+
+
+@pytest.mark.parametrize("valid", [True, False])
+async def test_host_restart_review_requires_a_quote_from_the_same_container(valid: bool) -> None:
+    runtime = RestartReviewRuntime()
+    actions = Actions(runtime, runtime, MemoryActions(), FakeAudit())
+    review = {
+        "assessments": [
+            {"log_id": "e3", "restart_has_benefit": True, "quote": _RESTART_LOG},
+            {"log_id": "e5", "restart_has_benefit": not valid, "quote": None if valid else _RESTART_LOG},
+            {"log_id": "e7", "restart_has_benefit": False, "quote": None},
+        ]
+    }
+    final = json.loads(proposal("e2"))
+    if valid:
+        final["widgets"].append(
+            {
+                "widget_type": "container_status",
+                "evidence_ids": ["e4", "e5"],
+                "action": "restart",
+                "action_reason": "Copy a reason from a different container",
+            }
+        )
+    model = SizedModel([ModelReply("Ready"), ModelReply(json.dumps(review)), ModelReply(json.dumps(final))], limit=9000)
+    events = [
+        event
+        async for event in diagnostic_stream(
+            Diagnostics(runtime, model, Redactor(), ViewAssembler(actions.prepare)), "alice", "local", "What happened?"
+        )
+    ]
+    assert events[-1]["type"] == "turn.completed"
+    answer = next(event["answer"] for event in events if event["type"] == "answer.ready")
+    cards = [row for row in answer["widgets"] if row.get("recommendation")]
+    assert [row["snapshot"]["id"] for row in cards] == ([runtime.rows[0].id] if valid else [])
+    if valid:
+        assert cards[0]["evidence_ids"] == ["e2", "e3"]
+        assert _RESTART_LOG in cards[0]["recommendation"]["reason"]
+        assert cards[0]["actions"][0]["confirmation_required"] is True
+    assert not runtime.mutations
+
+
+async def test_exact_restart_review_rejects_an_unsupported_cause_in_the_recommendation() -> None:
+    runtime = FakeRuntime()
+    runtime.item = replace(runtime.item, exit_code=137)
+    runtime.log_batch = LogBatch((LogEntry("The worker ended without recording a reason.", runtime.item.observed_at),))
+    actions = Actions(runtime, runtime, MemoryActions(), FakeAudit())
+    review = {"assessments": [{"log_id": "e2", "restart_has_benefit": False, "quote": None}]}
+    final = json.loads(proposal())
+    final["widgets"][0].update(action="restart", action_reason="Restart because the worker probably ran out of memory")
+    model = SizedModel([ModelReply("Ready"), ModelReply(json.dumps(review)), ModelReply(json.dumps(final))], limit=9000)
+    events = [
+        event
+        async for event in diagnostic_stream(
+            Diagnostics(runtime, model, Redactor(), ViewAssembler(actions.prepare)),
+            "alice",
+            "local",
+            "What happened?",
+            container_id=runtime.item.id,
+        )
+    ]
+    assert events[-1]["type"] == "turn.completed"
+    answer = next(event["answer"] for event in events if event["type"] == "answer.ready")
+    card = next(row for row in answer["widgets"] if row["widget_type"] == "container_status")
+    assert card["recommendation"] is None
+    assert card["actions"][0]["confirmation_required"] is True
+    assert not runtime.mutations
+
+
+async def test_restart_review_timeout_keeps_the_final_diagnosis_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    class SlowReview(SizedModel):
+        """Stall only the optional assessment so the main model calls remain responsive."""
+
+        async def assess(
+            self,
+            messages: Sequence[ModelMessage],
+            tools: Sequence[models.ToolSpec] = (),
+            schema: models.JsonObject | None = None,
+        ) -> models.InputAssessment:
+            """Hold the review call until the independent budget cancels it."""
+            if schema and "assessments" in str(schema.get("required")):
+                await asyncio.Event().wait()
+            return await super().assess(messages, tools, schema)
+
+    monkeypatch.setattr(working_context, "_MAX_REVIEW_SECONDS", 0.01)
+    runtime = RestartReviewRuntime()
+    actions = Actions(runtime, runtime, MemoryActions(), FakeAudit())
+    events = [
+        event
+        async for event in diagnostic_stream(
+            Diagnostics(
+                runtime,
+                SlowReview([ModelReply("Ready"), ModelReply(proposal("e2"))], limit=9000),
+                Redactor(),
+                ViewAssembler(actions.prepare),
+            ),
+            "alice",
+            "local",
+            "What happened?",
+        )
+    ]
+
+    assert events[-1]["type"] == "turn.completed"
+    assert any(event["type"] == "answer.ready" for event in events)
+    assert any(event["type"] == "trace.step" and event["step"]["code"] == "restart_review_timeout" for event in events)
+
+
+async def test_final_host_request_refreshes_coverage_including_a_later_read_outside_the_model_preview() -> None:
+    runtime = NoisyGroup()
+    target = replace(runtime.rows[0], id="9" * 64, name="z-target", state="running", exit_code=0)
+    runtime.rows += (*(replace(target, id=f"{i:064x}", name=f"running-{i}") for i in range(8)), target)
+    model = ScriptedModel(
+        [
+            ModelReply("", (ToolCall("read", "get_container_logs", {"container_id": target.id}),)),
+            ModelReply("Ready"),
+            ModelReply(proposal("e2")),
+        ]
+    )
+    diagnostics = Diagnostics(runtime, model, Redactor())
+    events = [event async for event in diagnostic_stream(diagnostics, "alice", "local", "What happened?")]
+    assert events[-1]["type"] == "turn.completed", events[-1]
+    messages = model.requests[-1][0]
+    host = next(json.loads(row.content) for row in messages if row.tool_name == "inspect_host")
+    later = next(json.loads(row.content) for row in messages if row.tool_name == "get_container_logs")
+    assert len(host["overview"]["members"]) == 8
+    assert target.id not in {row["container_id"] for row in host["overview"]["members"]}
+    assert host["overview"]["log_coverage"] == {
+        "collected": 4,
+        "failed": 0,
+        "not_collected": 0,
+        "visible_log_sources": 4,
+        "omitted_log_sources": 0,
+        "sources_without_log_text": 0,
+    }
+    assert "SECOND_SOURCE_TIMED_OUT" in [row["message"] for row in later["data"]["entries"]]
+    answer = next(event["answer"] for event in events if event["type"] == "answer.ready")
+    assert later["evidence_id"] in {row["evidence_id"] for row in answer["host_overview"]["logs"]}
 
 
 class ProjectionModel(SizedModel):
@@ -401,6 +551,27 @@ def proposal(evidence_id: str = "e1") -> str:
     )
 
 
+async def test_quiet_running_scope_repairs_an_unsupported_cause() -> None:
+    runtime = FakeRuntime()
+    runtime.item = replace(runtime.item, state="running", exit_code=0)
+    runtime.log_batch = LogBatch(())
+    quiet = json.loads(proposal())
+    quiet.update(summary="The process is running.", uncertain=False)
+    unsupported = quiet | {
+        "cause": {"immediate": "The process is running.", "evidence_ids": ["e1"]},
+    }
+    model = ScriptedModel([ModelReply("Ready"), ModelReply(json.dumps(unsupported)), ModelReply(json.dumps(quiet))])
+    events = [
+        event
+        async for event in diagnostic_stream(
+            Diagnostics(runtime, model, Redactor()), "alice", "local", "Check worker", container_id=runtime.item.id
+        )
+    ]
+    assert events[-1]["type"] == "turn.completed"
+    assert any(event["type"] == "trace.step" and event["step"]["code"] == "unsupported_cause" for event in events)
+    assert next(event["answer"] for event in events if event["type"] == "answer.ready")["cause"] is None
+
+
 @pytest.mark.parametrize("scope", ["container", "group"])
 async def test_final_generation_uses_tool_observations_without_replaying_a_prose_only_draft(scope: str) -> None:
     model = ScriptedModel(
@@ -474,7 +645,10 @@ async def test_native_compaction_survives_disposable_text_and_restores_fresh_fac
         ]
     assert events[-1]["type"] == "turn.completed"
     answer = next(event["answer"] for event in events if event["type"] == "answer.ready")
-    assert answer["summary"] == json.loads(proposal())["summary"]
+    assert answer["summary"] == (
+        "The process exited unsuccessfully with code 1. "
+        "Docker's observations do not establish the reason for the exit. " + json.loads(proposal())["summary"]
+    )
     assert "Provisional compacted answer" not in repr(events)
     messages, _ = model.requests[-1]
     schema = complete.call_args.kwargs["schema"]

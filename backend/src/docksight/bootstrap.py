@@ -79,6 +79,7 @@ class Settings(BaseSettings):
     provider: Literal["ollama", "openai", "anthropic", "compatible", "gemini"] = "ollama"
     model: str = Field(default="qwen3.5:9b", min_length=1, max_length=256)
     model_base_url: str | None = None
+    model_debug_trace: bool = False
     model_context_limits: dict[str, EndpointLimits] = Field(default_factory=dict, max_length=8)
     model_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = Field(
@@ -502,7 +503,9 @@ def build_components(
             diagnostics.with_model(selected_model, (identity.provider, identity.model)), identity
         )
 
-    runner = TurnRunner(investigations, state.turns, selected_diagnostics, redactor)
+    runner = TurnRunner(
+        investigations, state.turns, selected_diagnostics, redactor, model_debug_trace=settings.model_debug_trace
+    )
     return Components(
         RuntimeQueries(reader, settings.log_lines, settings.log_bytes),
         diagnostics,

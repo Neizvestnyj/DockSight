@@ -2,9 +2,9 @@ import re
 from datetime import datetime
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
-from docksight.domain.actions import ActionState, Operation
+from docksight.domain.actions import ActionState, Operation, PreparedAction
 from docksight.domain.diagnostics import EvidenceRef
 from docksight.domain.runtime import (
     ContainerHealth,
@@ -234,6 +234,23 @@ class ActionView(Contract):
     state: ActionState
     message: str
     confirmation_required: Literal[True] = True
+
+    _fingerprint: str | None = PrivateAttr(default=None)
+
+    @classmethod
+    def from_prepared(cls, action: PreparedAction) -> Self:
+        """Keep the observed target binding available to card assembly without exposing it in the API."""
+        view = cls.model_validate(action, from_attributes=True)
+        view._fingerprint = action.fingerprint
+        return view
+
+    def matches(self, snapshot: ContainerSnapshot) -> bool:
+        """Require a prepared action for the exact observed container lifecycle."""
+        return self.state == ActionState.PREPARED and (self.host, self.container_id, self._fingerprint) == (
+            snapshot.host,
+            snapshot.id,
+            snapshot.fingerprint,
+        )
 
 
 class ActionRecommendation(Contract):

@@ -86,13 +86,12 @@ class ComposeLab:
         rows = self._owned_containers()
         self.containers = {
             row.name
-            if self.case.spelling == "unscoped" and row.labels["com.docker.compose.service"] == "nginx"
+            if self.case.nginx_replicas > 1 and row.labels["com.docker.compose.service"] == "nginx"
             else row.labels["com.docker.compose.service"]: row
             for row in rows
         }
         services = {row.labels["com.docker.compose.service"] for row in rows}
-        scaled = self.case.spelling == "unscoped" and "nginx" in self.case.services
-        expected_count = len(self.case.services) + (15 if scaled else 0)
+        expected_count = len(self.case.services) + self.case.nginx_replicas - 1
         if services != set(self.case.services) or len(self.containers) != expected_count:
             raise RuntimeError("Compose did not create the exact requested service set")
         self._prepare_shutdown(self.containers)
@@ -151,7 +150,11 @@ class ComposeLab:
         environment.pop("DOCKER_CONTEXT", None)
         default_host = DEFAULT_NPIPE if os.name == "nt" else DEFAULT_UNIX_SOCKET.replace("http+unix:", "unix:")
         docker_host = environment.get("DOCKER_HOST") or default_host
-        scaled = self.case.spelling == "unscoped" and "nginx" in services and project == self.project
+        scale = (
+            ["--scale", f"nginx={self.case.nginx_replicas}"]
+            if project == self.project and "nginx" in services and self.case.nginx_replicas > 1
+            else []
+        )
         run_command(
             [
                 "docker",
@@ -168,7 +171,7 @@ class ComposeLab:
                 "-d",
                 "--pull",
                 "missing",
-                *(["--scale", "nginx=16"] if scaled else []),
+                *scale,
                 *services,
             ],
             environment,

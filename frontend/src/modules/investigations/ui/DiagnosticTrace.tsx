@@ -10,8 +10,19 @@ import type { Turn } from '../model/turns';
 import styles from './DiagnosticTrace.module.css';
 
 /** Keep debugging data inside its original turn, with no provider requests or browser persistence. */
-export function DiagnosticTrace({ turn, host, demo }: { turn: Turn; host: string; demo: boolean }) {
+export function DiagnosticTrace({
+  turn,
+  host,
+  demo,
+  debugPreview,
+}: {
+  turn: Turn;
+  host: string;
+  demo: boolean;
+  debugPreview?: DebugPreview;
+}) {
   const { t, locale } = useLocale();
+  const debug = exactPreview(debugPreview, turn.serverTurnId);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showDetail, setShowDetail] = useState(false);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
@@ -23,7 +34,7 @@ export function DiagnosticTrace({ turn, host, demo }: { turn: Turn; host: string
     if (!selectedId || !window.matchMedia?.('(max-width: 1100px)').matches) return;
     const target = document.getElementById(showDetail ? detailsId : `${detailsId}-${selectedId}`);
     target?.focus({ preventScroll: true });
-    target?.scrollIntoView({ block: 'nearest' });
+    target?.scrollIntoView?.({ block: 'nearest' });
   }, [detailsId, selectedId, showDetail]);
 
   /** Copy only the public trace, excluding the operator's query, credentials, and action execution keys. */
@@ -175,15 +186,10 @@ export function DiagnosticTrace({ turn, host, demo }: { turn: Turn; host: string
                   <ArrowLeft size={14} />
                   {t('Back to steps')}
                 </button>
-                {selected ? (
-                  <StepDetails step={selected} interrupted={selected.state === 'running' && turn.state !== 'running'} />
-                ) : (
-                  <p className={`empty-note ${controlStyles['empty-note']}`}>
-                    {t('Waiting for the first recorded step…')}
-                  </p>
-                )}
+                <SelectedDetails step={selected} turnState={turn.state} preview={debug} />
               </section>
             </div>
+            <DebugLimitNotice preview={debug} />
             <p className={`${styles['trace-note']}`}>
               {t('This trace stays in this tab. Prompts, hidden reasoning, and provider-native data are excluded.')}
             </p>
@@ -194,13 +200,56 @@ export function DiagnosticTrace({ turn, host, demo }: { turn: Turn; host: string
   );
 }
 
+/** Limit debug data to the saved attempt whose trace supplies the step IDs. */
+function exactPreview(preview: DebugPreview | undefined, turnId: string | undefined) {
+  return preview?.turn_id === turnId ? preview : undefined;
+}
+
+/** Show only the preview row associated with the selected recorded step. */
+function SelectedDetails({
+  step,
+  turnState,
+  preview,
+}: {
+  step?: TraceStep;
+  turnState: Turn['state'];
+  preview?: DebugPreview;
+}) {
+  const { t } = useLocale();
+  return step ? (
+    <StepDetails
+      step={step}
+      interrupted={step.state === 'running' && turnState !== 'running'}
+      debug={preview?.steps[step.id]}
+    />
+  ) : (
+    <p className={`empty-note ${controlStyles['empty-note']}`}>{t('Waiting for the first recorded step…')}</p>
+  );
+}
+
+/** Indicate an omitted row even when the operator selected a different step. */
+function DebugLimitNotice({ preview }: { preview?: DebugPreview }) {
+  const { t } = useLocale();
+  return preview?.truncated ? (
+    <p className={controlStyles['warning-text']}>{t('Some debug steps exceeded the preview size limit.')}</p>
+  ) : null;
+}
+
 /** Retain a selected trace step, falling back to the most recent one. */
 function selectedTraceStep(trace: Turn['trace'], selectedId: string | null) {
   return trace?.steps.find((step) => step.id === selectedId) ?? trace?.steps.at(-1);
 }
 
 /** Render measured values and sanitized proposal text without interpreting model content as markup. */
-function StepDetails({ step, interrupted }: { step: TraceStep; interrupted: boolean }) {
+function StepDetails({
+  step,
+  interrupted,
+  debug,
+}: {
+  step: TraceStep;
+  interrupted: boolean;
+  debug?: DebugPreviewStep;
+}) {
   const { t, locale } = useLocale();
   const label = diagnosticOperations[step.operation];
   const count = (value: number | null) => (value === null ? t('Unavailable') : value.toLocaleString(locale));
@@ -262,7 +311,21 @@ function StepDetails({ step, interrupted }: { step: TraceStep; interrupted: bool
       {step.kind === 'validation' && step.state === 'succeeded' && (
         <p>{t('The schema and evidence references passed validation. Cards were assembled by the backend.')}</p>
       )}
-      {step.kind === 'model' && <ModelStepResponse step={step} />}
+      {step.kind === 'model' && (debug ? <DebugStepResponse step={debug} /> : <ModelStepResponse step={step} />)}
+    </>
+  );
+}
+
+/** Render the one-time projection as inert text. */
+function DebugStepResponse({ step }: { step: DebugPreviewStep }) {
+  const { t } = useLocale();
+  return (
+    <>
+      <h4>{t('Debug preview')}</h4>
+      {/* eslint-disable-next-line jsx-a11y-x/no-noninteractive-tabindex -- Keyboard users must be able to scroll the preview. */}
+      <pre className={styles['trace-response']} tabIndex={0} aria-label={t('Debug preview')}>
+        {JSON.stringify(step, null, 2)}
+      </pre>
     </>
   );
 }
@@ -308,3 +371,4 @@ function ModelStepResponse({ step }: { step: TraceStep }) {
     </>
   );
 }
+import type { DebugPreview, DebugPreviewStep } from '../../../shared/contracts/investigation-contracts';

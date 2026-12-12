@@ -98,6 +98,51 @@ export const investigationPageSchema = z.strictObject({
 });
 export const investigationDetailSchema = investigationViewSchema.extend({ turns: turnPageSchema });
 export const acceptedTurnSchema = z.strictObject({ snapshot: savedTurnSchema, created: z.boolean() });
+const debugCode = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/);
+const debugSource = z.string().regex(/^e[1-9][0-9]?$/);
+const debugPreviewStepSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('exploration'),
+    tools: z.array(z.strictObject({ name: debugCode, count: positiveCount })).max(16),
+  }),
+  z.strictObject({
+    kind: z.literal('proposal'),
+    uncertain: z.boolean(),
+    evidence_ids: z.array(debugSource).max(20),
+    widgets: z
+      .array(
+        z.strictObject({
+          widget_type: z.enum(['container_status', 'log_anomalies', 'compose_stack', 'env_inspector']),
+          evidence_ids: z.array(debugSource).min(1).max(10),
+          action: z.enum(['restart', 'stop']).nullable(),
+          action_reason: z
+            .string()
+            .refine((value) => Array.from(value).length <= 240)
+            .nullable(),
+        }),
+      )
+      .max(8),
+  }),
+  z.strictObject({
+    kind: z.literal('rejected'),
+    code: debugCode,
+    issues: z
+      .array(
+        z.strictObject({
+          type: z.string().max(64),
+          loc: z.array(z.union([z.string().max(64), nonnegativeCount])).max(8),
+        }),
+      )
+      .max(8),
+  }),
+]);
+export const debugPreviewSchema = z.strictObject({
+  turn_id: identifier,
+  steps: z
+    .record(z.string().regex(/^step-[1-9][0-9]{0,10}$/), debugPreviewStepSchema)
+    .refine((rows) => Object.keys(rows).length <= 133),
+  truncated: z.boolean(),
+});
 const submissionFields = {
   submission_id: identifier,
   expected_revision: revisionSchema,
@@ -130,6 +175,9 @@ export type ContextBudget = z.infer<typeof contextBudgetSchema>;
 export type ContextChange = z.infer<typeof contextChangeSchema>;
 export type TurnPage = z.infer<typeof turnPageSchema>;
 export type StartTurn = z.infer<typeof startTurnSchema>;
+export type AcceptedTurn = z.infer<typeof acceptedTurnSchema> & { debugKey?: string };
+export type DebugPreview = z.infer<typeof debugPreviewSchema>;
+export type DebugPreviewStep = z.infer<typeof debugPreviewStepSchema>;
 export type WorkspaceChanges = Partial<Omit<InvestigationWorkspace, 'revision'>>;
 export type ActorChanges = Partial<Omit<ActorWorkspace, 'revision'>>;
 
@@ -143,7 +191,9 @@ export interface HistoryTransport {
   olderTurns(id: string, before: string, signal: AbortSignal): Promise<TurnPage>;
   saveWorkspace(id: string, expected_revision: number, changes: WorkspaceChanges): Promise<InvestigationWorkspace>;
   deleteInvestigation(id: string): Promise<void>;
-  startTurn(id: string, input: StartTurn, signal: AbortSignal): Promise<{ snapshot: SavedTurn; created: boolean }>;
+  startTurn(id: string, input: StartTurn, signal: AbortSignal, debugTrace?: true): Promise<AcceptedTurn>;
+  modelDebugAvailable(signal: AbortSignal): Promise<boolean>;
+  consumeDebugTrace(id: string, key: string, signal: AbortSignal): Promise<DebugPreview>;
   turn(id: string, signal: AbortSignal): Promise<SavedTurn>;
   observeTurn(id: string, receive: (snapshot: SavedTurn) => void, signal: AbortSignal): Promise<void>;
   cancelTurn(id: string): Promise<SavedTurn>;

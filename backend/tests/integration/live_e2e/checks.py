@@ -1,7 +1,10 @@
 import re
 from typing import Any, Final
 
+from pydantic import TypeAdapter
+
 from docksight.application.views.schemas import (
+    ActionView,
     ComposeStackCard,
     ContainerStatusCard,
     DiagnosisResponse,
@@ -9,14 +12,26 @@ from docksight.application.views.schemas import (
     LogAnomalyCard,
     TargetSelection,
 )
-from docksight.domain.runtime import ContainerSnapshot, StackSummary
+from docksight.domain.diagnostics import EvidenceRef
+from docksight.domain.runtime import ContainerSnapshot, LogBatch, StackSummary
 from tests.integration.live_e2e.cases import Case
 from tests.integration.live_e2e.causal_checks import check_causality
 from tests.integration.live_e2e.host_checks import check_host
 from tests.integration.live_e2e.lab import ComposeLab
+from tests.integration.live_e2e.workloads import RETRY_STARTUP_LOG
 
 # Covers the 800-line finite fixture and continuous probes within 90s setup plus a 240s turn.
 _SOURCE_LOG_LINES: Final = 1000
+_LOG_ERROR_NAME: Final = re.compile(r"\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)\b")
+_MARKED_LOG_FRAGMENT: Final = re.compile(r"""(?:"[^"\n]+"|'[^'\n]+'|«[^»\n]+»|“[^”\n]+”|\([^()\n]+\))""")
+_LOG_BATCH: Final = TypeAdapter(LogBatch)
+_RETRY_PROGRESS: Final = re.compile(
+    r"\b(?:complet|finish|sav|persist|resum|continu|success)\w*\b|\b(?:заверш|сохран|продолж|возобнов)\w*\b", re.I
+)
+_RETRY_CONTEXT: Final = re.compile(
+    r"\b(?:initiali[sz]\w*|bootstrap|progress|state|marker)\b|\b(?:инициализац|подготов|прогресс|состояни|метк|маркер)\w*\b",
+    re.I,
+)
 
 
 def check_selection(events: list[dict[str, Any]], lab: ComposeLab) -> None:
@@ -45,10 +60,11 @@ def check_language(text: str, language: str, verbatim: tuple[str, ...] = ()) -> 
     """Require model-authored prose in the requested language without translating quoted runtime text."""
     prose = re.sub(r"```[\s\S]*?```|`[^`]*`", "", text)
     for fragment in sorted(verbatim, key=len, reverse=True):
-        prose = prose.replace(fragment, "")
+        prose = _complete_fragment(fragment).sub(" ", prose)
     prose = re.sub(r"\b[\w./:@-]*[\d_./:@-][\w./:@-]*\b", "", prose)
     prose = re.sub(
-        r"\b(?:Docker|Compose|Swarm|Grafana|PostgreSQL|nginx|Telegram|Chat\s+ID|OOM|CPU|SIGKILL|SIGTERM)\b",
+        r"\b(?:Docker|Compose|Swarm|Grafana|PostgreSQL|nginx|Telegram|Chat\s+ID|OOM|CPU|SIGKILL|SIGTERM"
+        r"|created|running|paused|restarting|removing|exited|dead)\b",
         "",
         prose,
         flags=re.I,
@@ -61,6 +77,11 @@ def check_language(text: str, language: str, verbatim: tuple[str, ...] = ()) -> 
     assert counts[language] >= 2 and counts[language] > counts[other], f"Expected {language} narrative language: {text}"
 
 
+def _complete_fragment(fragment: str) -> re.Pattern[str]:
+    """Match observed text without removing pieces of neighboring words."""
+    return re.compile(rf"(?<!\w){re.escape(fragment)}(?!\w)")
+
+
 def check_narrative(answer: DiagnosisResponse, language: str, identifiers: tuple[str, ...]) -> None:
     """Check every displayed model explanation independently while excluding raw observations and traces."""
     fields = [answer.summary]
@@ -71,20 +92,29 @@ def check_narrative(answer: DiagnosisResponse, language: str, identifiers: tuple
     for card in answer.widgets:
         if isinstance(card, ContainerStatusCard) and card.recommendation and card.recommendation.reason:
             fields.append(card.recommendation.reason)
+    messages = _log_messages(answer)
+    error_names = tuple(name for message in messages for name in _LOG_ERROR_NAME.findall(message))
+    verbatim = (*identifiers, *messages, *error_names)
     for text in fields:
-        check_language(text, language, (*identifiers, *_verbatim_logs(answer, text)))
+        check_language(text, language, (*verbatim, *_observed_excerpts(text, messages)))
 
 
-def _verbatim_logs(answer: DiagnosisResponse, text: str) -> tuple[str, ...]:
-    """Exclude quoted or embedded observations without accepting an untranslated log as the entire explanation."""
-    messages = tuple(
+def _log_messages(answer: DiagnosisResponse) -> tuple[str, ...]:
+    """Collect the observed log text retained in the diagnosis cards."""
+    return tuple(
         entry.message for card in answer.widgets if isinstance(card, LogAnomalyCard) for entry in card.logs.entries
     )
-    quotes = (("'", "'"), ('"', '"'), ("\u00ab", "\u00bb"), ("\u201c", "\u201d"))
-    return (
-        *(f"{left}{message}{right}" for message in messages for left, right in quotes),
-        *(message for message in messages if message.rstrip(".") != text.strip().rstrip(".")),
-    )
+
+
+def _observed_excerpts(text: str, messages: tuple[str, ...]) -> tuple[str, ...]:
+    """Return quoted or parenthesized excerpts that occur verbatim in an observed log message."""
+    excerpts: list[str] = []
+    for marked_fragment in _MARKED_LOG_FRAGMENT.findall(text):
+        fragment = marked_fragment[1:-1].strip()
+        pattern = _complete_fragment(fragment)
+        if fragment and any(pattern.search(message) for message in messages):
+            excerpts.append(fragment)
+    return tuple(excerpts)
 
 
 def check_answer(events: list[dict[str, Any]], lab: ComposeLab, case: Case, language: str = "en") -> DiagnosisResponse:
@@ -109,7 +139,7 @@ def check_diagnosis(answer: DiagnosisResponse, lab: ComposeLab, case: Case, lang
     _check_references(answer, ids)
     names = {row.id: row.name for row in containers.values()}
     assert all(row.container_name == names.get(row.container_id or "") for row in answer.evidence)
-    identifiers = (lab.project, *ids, *(row.name for row in lab.containers.values()))
+    identifiers = (lab.project, *ids, *names.values())
     check_narrative(answer, language, identifiers)
     _check_diagnostic_scope(answer, lab, case, ids)
     _check_logs(answer, lab)
@@ -211,9 +241,10 @@ def _check_container(answer: DiagnosisResponse, lab: ComposeLab, case: Case) -> 
     assert len(cards) == 1
     snapshot = cards[0].snapshot
     assert snapshot.id == next(iter(lab.containers.values())).id
-    if case.name == "crash-loop":
-        assert snapshot.restart_count >= 2
-        assert snapshot.state in {"running", "restarting", "exited"}
+    if case.name == "retryable-startup":
+        check_restart_recommendation(answer, snapshot.id)
+    elif case.name == "crash-loop":
+        _check_crash_loop(cards[0])
     elif case.name == "truncated-logs":
         assert snapshot.state == "running"
         assert any(row.logs.truncated for row in answer.widgets if isinstance(row, LogAnomalyCard))
@@ -222,11 +253,69 @@ def _check_container(answer: DiagnosisResponse, lab: ComposeLab, case: Case) -> 
     _check_uncertainty(answer, case)
 
 
+def check_restart_recommendation(answer: DiagnosisResponse, container_id: str) -> None:
+    """Require a grounded recommendation for the exact retryable container and its prepared Restart."""
+    cards = [
+        card for card in answer.widgets if isinstance(card, ContainerStatusCard) and card.snapshot.id == container_id
+    ]
+    assert len(cards) == 1, "Expected one status card for the retryable container"
+    card = cards[0]
+    snapshot = card.snapshot
+    assert (snapshot.host, snapshot.state, snapshot.exit_code, snapshot.oom_killed, snapshot.restart_count) == (
+        "e2e",
+        "exited",
+        1,
+        False,
+        0,
+    )
+    recommendation = card.recommendation
+    assert recommendation and recommendation.reason, "Expected a grounded Restart recommendation on the first answer"
+    reason = recommendation.reason
+    assert _RETRY_CONTEXT.search(reason) and _RETRY_PROGRESS.search(reason), reason
+    assert any(
+        _supports_retry(reference, container_id) for reference in answer.evidence if reference.id in card.evidence_ids
+    ), "The status card must cite the observed retry condition for this container"
+    action = _recommended_action(card)
+    assert action is not None
+    assert (action.operation, action.state, action.host, action.container_id, action.confirmation_required) == (
+        "restart",
+        "prepared",
+        "e2e",
+        container_id,
+        True,
+    )
+
+
+def _supports_retry(reference: EvidenceRef, container_id: str) -> bool:
+    """Accept only the retry condition observed in this container's retained logs."""
+    if (reference.kind, reference.host, reference.container_id) != ("logs", "e2e", container_id):
+        return False
+    return any(RETRY_STARTUP_LOG in entry.message for entry in _LOG_BATCH.validate_python(reference.data).entries)
+
+
+def _recommended_action(card: ContainerStatusCard) -> ActionView | None:
+    """Look up the recommendation in the server-prepared actions on the same card."""
+    recommendation = card.recommendation
+    if recommendation is None:
+        return None
+    return next((action for action in card.actions if action.id == recommendation.action_id), None)
+
+
+def _check_crash_loop(card: ContainerStatusCard) -> None:
+    """Check real repeated failures and reject a Restart that cannot supply the missing setting."""
+    assert card.snapshot.restart_count >= 2
+    assert card.snapshot.state in {"running", "restarting", "exited"}
+    action = _recommended_action(card)
+    assert action is None or action.operation != "restart", "Restart cannot supply the missing required setting"
+
+
 def _check_causal_snapshot(snapshot: ContainerSnapshot, case: Case) -> None:
     """Keep live process state and health facts independent from the semantic narrative assertions."""
-    if case.causal_profile in {"running_unhealthy", "running_history"}:
+    if case.causal_profile in {"running_unhealthy", "running_history", "running_no_healthcheck"}:
         assert snapshot.state == "running" and snapshot.restart_count == 0 and not snapshot.oom_killed
         assert snapshot.health == ("unhealthy" if case.causal_profile == "running_unhealthy" else None)
+        if case.causal_profile == "running_no_healthcheck":
+            assert snapshot.last_healthcheck is None
     elif case.causal_profile == "clean_shutdown":
         assert (snapshot.state, snapshot.exit_code, snapshot.oom_killed) == ("exited", 0, False)
     else:
@@ -254,18 +343,22 @@ def _check_logs(answer: DiagnosisResponse, lab: ComposeLab) -> None:
         containers.update(lab.peers)
         containers.update(lab.standalone)
     cards = [row for row in answer.widgets if isinstance(row, LogAnomalyCard)]
-    if lab.case.name != "compose-healthy":
+    quiet = lab.case.causal_profile == "running_no_healthcheck"
+    if not quiet and lab.case.name != "compose-healthy":
         assert cards, "The diagnosis omitted supported requested logs"
     for card in cards:
         assert card.host == "e2e" and card.container_id in containers
-        _check_log_source(card, answer, lab.case.log_limits[0])
+        _check_log_source(card, answer, lab.case.log_limits[0], allow_empty=quiet)
         raw = containers[card.container_id].logs(tail=_SOURCE_LOG_LINES).decode("utf-8", errors="replace")
         assert all(entry.message in raw for entry in card.logs.entries), "Log card contains unobserved content"
 
 
-def _check_log_source(card: LogAnomalyCard, answer: DiagnosisResponse, max_lines: int) -> None:
+def _check_log_source(
+    card: LogAnomalyCard, answer: DiagnosisResponse, max_lines: int, *, allow_empty: bool = False
+) -> None:
     """Require bounded lines and exact-resource references for each log card."""
     sources = {row.id: row for row in answer.evidence}
-    assert 0 < len(card.logs.entries) <= max_lines
+    assert len(card.logs.entries) <= max_lines
+    assert allow_empty or card.logs.entries
     assert any(sources[ref].kind == "logs" for ref in card.evidence_ids)
     assert all(sources[ref].container_id in {None, card.container_id} for ref in card.evidence_ids)

@@ -12,14 +12,7 @@ describe('model recommendations and available operations', () => {
     const widget = answer.widgets.find((row) => row.widget_type === 'container_status')!;
     const review = vi.fn();
     render(
-      <WidgetCard
-        widget={widget}
-        evidence={answer.evidence}
-        selected={null}
-        inspect={() => undefined}
-        review={review}
-        outcomes={{}}
-      />,
+      <WidgetCard widget={widget} evidence={answer.evidence} inspect={() => undefined} review={review} outcomes={{}} />,
     );
     expect(screen.queryByRole('button', { name: 'Review restart' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Review stop' })).toBeNull();
@@ -41,7 +34,6 @@ describe('model recommendations and available operations', () => {
       <WidgetCard
         widget={{ ...widget, recommendation: { action_id: action.id, reason: 'Pause the worker for maintenance.' } }}
         evidence={answer.evidence}
-        selected={null}
         inspect={inspect}
         review={review}
         outcomes={{}}

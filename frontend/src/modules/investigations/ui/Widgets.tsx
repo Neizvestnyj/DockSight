@@ -1,22 +1,21 @@
-import feedbackStyles from '../../../shared/ui/Feedback.module.css';
 import controlStyles from '../../../shared/ui/Controls.module.css';
 import { isMessageKey } from '../../../shared/i18n/messages';
 import { useLocale } from '../../../shared/i18n/locale';
-import { useId, useState } from 'react';
+import { useId, useState, type Ref } from 'react';
 import { ArrowUpRight, ChevronDown, FileText, Layers, LockKeyhole, Terminal, Box } from 'lucide-react';
 import type { Action, Evidence, Widget } from '../../../shared/contracts/contracts';
-import { HealthFact, Status } from '../../../shared/ui/ui';
+import { ExitCodeFact, HealthFact, Status } from '../../../shared/ui/ui';
 import { bytes, utc } from '../../../shared/lib/format';
 import { EnvironmentContent, LogContent } from '../../runtime/presentation';
 import { CardActions } from '../../actions';
-import { widgetSource } from '../model/evidence';
+import { widgetSource, type EvidenceInspection } from '../model/evidence';
 import styles from '../../../shared/ui/Widget.module.css';
 import factStyles from '../../../shared/ui/FactStrip.module.css';
 import localStyles from './Widgets.module.css';
 
 interface Props {
   widget: Widget;
-  selected: string | null;
+  inspection?: EvidenceInspection;
   evidence: Evidence[];
   inspect: (id: string) => void;
   review: (action: Action) => void;
@@ -28,7 +27,7 @@ interface Props {
 /** Label widgets with observed source data, keeping narrative out of fact cards. */
 export function WidgetCard({
   widget,
-  selected,
+  inspection,
   evidence,
   inspect,
   review,
@@ -37,13 +36,13 @@ export function WidgetCard({
   embedded = false,
 }: Props) {
   const { t, locale } = useLocale();
-  const [expanded, setExpanded] = useState(true);
+  const primary = widgetSource(widget, evidence);
+  const [expanded, toggleLogs] = useLogDisclosure(widget.widget_type, primary, inspection);
   const logsOpen = !embedded || expanded;
   const logId = useId();
-  const primary = widgetSource(widget, evidence);
   const observed = evidence.find((row) => row.id === primary);
   const Heading = embedded ? 'h4' : 'h3';
-  const linked = selected === primary;
+  const linked = inspection !== undefined && inspection.id === primary;
   const name = t(
     widget.widget_type === 'container_status'
       ? 'Container status'
@@ -75,11 +74,10 @@ export function WidgetCard({
             <button
               className={`text-button ${controlStyles['text-button']} ${localStyles['log-toggle']} log-toggle`}
               type="button"
-              data-log-toggle
               aria-label={t(expanded ? 'Collapse logs' : 'Expand logs')}
               aria-expanded={expanded}
               aria-controls={logId}
-              onClick={() => setExpanded((value) => !value)}
+              onClick={toggleLogs}
             >
               <ChevronDown size={14} className={expanded ? '' : 'collapsed'} />
               {t(expanded ? 'Collapse logs' : 'Expand logs')}
@@ -143,18 +141,7 @@ export function WidgetCard({
               last_healthcheck={widget.snapshot.last_healthcheck}
             />
             <dl className={factStyles['fact-strip']}>
-              <div>
-                <dt>{t('Exit code')}</dt>
-                <dd
-                  className={
-                    widget.snapshot.state === 'exited' && widget.snapshot.exit_code !== 0
-                      ? `negative ${feedbackStyles['negative']}`
-                      : undefined
-                  }
-                >
-                  {widget.snapshot.exit_code}
-                </dd>
-              </div>
+              <ExitCodeFact state={widget.snapshot.state} exit_code={widget.snapshot.exit_code} />
               <div>
                 <dt>{t('OOM killed')}</dt>
                 <dd>{t(widget.snapshot.oom_killed ? 'Yes' : 'No')}</dd>
@@ -331,8 +318,38 @@ export function WidgetCard({
   );
 }
 
+/** Apply each explicit reveal to its source before paint, then leave disclosure under manual control. */
+function useLogDisclosure(
+  kind: Widget['widget_type'],
+  source: string | undefined,
+  inspection: EvidenceInspection | undefined,
+) {
+  const [display, setDisplay] = useState<{ expanded: boolean; inspection?: EvidenceInspection }>({ expanded: true });
+  if (kind === 'log_anomalies' && inspection && inspection.id === source && display.inspection !== inspection)
+    setDisplay({ expanded: true, inspection });
+
+  /** Toggle only this card, retaining the last reveal to avoid reopening on ordinary renders. */
+  function toggle() {
+    setDisplay((previous) => ({ ...previous, expanded: !previous.expanded }));
+  }
+
+  return [display.expanded, toggle] as const;
+}
+
 /** Show a selected server observation as safe text with its exact provenance. */
-export function EvidenceInspector({ evidence, resourceName }: { evidence?: Evidence; resourceName?: string }) {
+export function EvidenceInspector({
+  evidence,
+  resourceName,
+  observedName,
+  highlighted,
+  panel,
+}: {
+  evidence?: Evidence;
+  resourceName?: string;
+  observedName?: string;
+  highlighted: boolean;
+  panel: Ref<HTMLElement>;
+}) {
   const { t } = useLocale();
   const sources = {
     container: 'Docker inspect',
@@ -342,15 +359,21 @@ export function EvidenceInspector({ evidence, resourceName }: { evidence?: Evide
     host: 'Docker host inventory',
     env: 'Allowlisted environment',
   } as const;
+  const title =
+    evidence && observedName
+      ? t('{name} · {source}', { name: observedName, source: t(sources[evidence.kind]) })
+      : t('Observation');
   return (
     <section
-      className={`${localStyles['observation']} observation`}
+      ref={panel}
+      className={`${localStyles['observation']} observation${highlighted ? ' linked' : ''}`}
       tabIndex={-1}
       aria-label={t('Evidence observation')}
       id="evidence-observation"
+      data-evidence-id={evidence?.id}
     >
       <header className={`${styles['widget-head']} widget-head`}>
-        <h3>{t('Observation')}</h3>
+        <h3>{title}</h3>
         <span className={`${localStyles['observed-label']}`}>{t('Observed fact')}</span>
       </header>
       {evidence ? (

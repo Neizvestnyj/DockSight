@@ -5,7 +5,7 @@ import { ApiError } from '../../../shared/contracts/errors';
 import { useSavedTurns, type SavedContext } from './useSavedTurns';
 import { useWorkspace } from './useWorkspace';
 import { useQuestionView } from './useQuestionView';
-import type { SavedTurn } from '../../../shared/contracts/investigation-contracts';
+import type { DebugPreview, SavedTurn } from '../../../shared/contracts/investigation-contracts';
 
 /** Supply a complete safe snapshot while varying only behavior relevant to the case. */
 function snapshot(changes: Partial<SavedTurn> = {}): SavedTurn {
@@ -63,6 +63,125 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+it('claims a terminal admission once without attaching an observer', async () => {
+  const api = new ApiClient();
+  vi.spyOn(api, 'modelDebugAvailable').mockResolvedValue(true);
+  const terminal = snapshot();
+  const key = 'k'.repeat(43);
+  const start = vi.spyOn(api, 'startTurn').mockResolvedValue({ snapshot: terminal, created: true, debugKey: key });
+  const observe = vi.spyOn(api, 'observeTurn');
+  const preview = { turn_id: terminal.id, steps: {}, truncated: false };
+  const claim = vi.spyOn(api, 'consumeDebugTrace').mockResolvedValue(preview);
+  const { result, rerender } = renderHook(({ saved }) => useSavedTurns(api, 'local', undefined, saved), {
+    initialProps: { saved: context([]) },
+  });
+  await waitFor(() => expect(result.current.debugAvailable).toBe(true));
+  await act(async () => result.current.run('Original question', false, undefined, true));
+  await act(async () => rerender({ saved: context([terminal]) }));
+  expect(result.current.debugPreview).toEqual(preview);
+  expect(start.mock.calls[0]?.[3]).toBe(true);
+  expect(claim).toHaveBeenCalledExactlyOnceWith(terminal.id, key, expect.any(AbortSignal));
+  expect(observe).not.toHaveBeenCalled();
+});
+
+it.each(['observation', 'recovery read', 'Stop'] as const)(
+  'claims an existing key on terminal %s',
+  async (delivery) => {
+    const api = new ApiClient();
+    vi.spyOn(api, 'modelDebugAvailable').mockResolvedValue(true);
+    const running = snapshot({ state: 'running', revision: 0, finished_at: null });
+    const terminal = snapshot({ id: running.id, state: delivery === 'Stop' ? 'stopped' : 'completed' });
+    const key = 'k'.repeat(43);
+    const preview: DebugPreview = { turn_id: terminal.id, steps: {}, truncated: false };
+    vi.spyOn(api, 'startTurn').mockResolvedValue({ snapshot: running, created: true, debugKey: key });
+    vi.spyOn(api, 'turn').mockResolvedValue(delivery === 'recovery read' ? terminal : running);
+    vi.spyOn(api, 'cancelTurn').mockResolvedValue(terminal);
+    const observe = vi.spyOn(api, 'observeTurn').mockImplementation(async (_id, receive, signal) => {
+      if (delivery === 'observation') {
+        receive(terminal);
+        receive(terminal);
+        return;
+      }
+      await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+    });
+    const claim = vi.spyOn(api, 'consumeDebugTrace').mockResolvedValue(preview);
+    const saved = context([]);
+    const { result } = renderHook(() => useSavedTurns(api, 'local', undefined, saved));
+    await waitFor(() => expect(result.current.debugAvailable).toBe(true));
+    await act(async () => result.current.run('Original question', false, undefined, true));
+    if (delivery === 'Stop') {
+      await waitFor(() => expect(observe).toHaveBeenCalledOnce());
+      await act(async () => result.current.stop());
+    }
+    await waitFor(() => expect(result.current.debugPreview).toEqual(preview));
+    expect(claim).toHaveBeenCalledExactlyOnceWith(terminal.id, key, expect.any(AbortSignal));
+    expect(claim.mock.calls[0]?.[2].aborted).toBe(false);
+  },
+);
+
+it('discards a late acceptance key when the operator hides and reopens the investigation', async () => {
+  const api = new ApiClient();
+  vi.spyOn(api, 'modelDebugAvailable').mockResolvedValue(true);
+  const terminal = snapshot();
+  const key = 'k'.repeat(43);
+  let accept!: () => void;
+  const start = vi.spyOn(api, 'startTurn').mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        accept = () => resolve({ snapshot: terminal, created: true, debugKey: key });
+      }),
+  );
+  const claim = vi.spyOn(api, 'consumeDebugTrace');
+  const saved = context([]);
+  const { result, rerender } = renderHook(
+    ({ visible }) => useSavedTurns(api, 'local', undefined, { ...saved, debugVisible: visible }),
+    {
+      initialProps: { visible: true },
+    },
+  );
+  await waitFor(() => expect(result.current.debugAvailable).toBe(true));
+  let submitting!: Promise<void>;
+  act(() => {
+    submitting = result.current.run('Original question', false, undefined, true);
+  });
+  await waitFor(() => expect(start).toHaveBeenCalledOnce());
+  await act(async () => rerender({ visible: false }));
+  await act(async () => rerender({ visible: true }));
+  await act(async () => {
+    accept();
+    await submitting;
+  });
+  expect(claim).not.toHaveBeenCalled();
+  expect(result.current.turns[0]?.state).toBe('completed');
+});
+
+it('drops a preview receipt once the container overview hides its investigation', async () => {
+  const api = new ApiClient();
+  vi.spyOn(api, 'modelDebugAvailable').mockResolvedValue(true);
+  const terminal = snapshot();
+  const key = 'k'.repeat(43);
+  vi.spyOn(api, 'startTurn').mockResolvedValue({ snapshot: terminal, created: true, debugKey: key });
+  const claim = vi.spyOn(api, 'consumeDebugTrace');
+  let resolve!: (preview: DebugPreview) => void;
+  claim.mockImplementation(() => new Promise((resolvePreview) => (resolve = resolvePreview)));
+  const saved = context([]);
+  const { result, rerender } = renderHook(
+    ({ visible }) => useSavedTurns(api, 'local', undefined, { ...saved, debugVisible: visible }),
+    {
+      initialProps: { visible: true },
+    },
+  );
+  await waitFor(() => expect(result.current.debugAvailable).toBe(true));
+  await act(async () => result.current.run('Original question', false, undefined, true));
+  const signal = claim.mock.calls[0]?.[2];
+  await act(async () => rerender({ visible: false }));
+  expect(signal?.aborted).toBe(true);
+  await act(async () => resolve({ turn_id: terminal.id, steps: {}, truncated: false }));
+  await act(async () => rerender({ visible: true }));
+  expect(result.current.debugPreview).toBeUndefined();
+  expect(result.current.turns[0]?.state).toBe('completed');
 });
 
 it('adopts a refreshed running turn once and stops that exact turn without submitting', async () => {

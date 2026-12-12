@@ -93,9 +93,10 @@ Demo context counts are simulated. See [context usage](api.md#context-usage).
 ## Interface and evidence
 
 Saved cards, evidence, request IDs, and safe trace metadata are historical snapshots. Continuing collects fresh Docker
-observations. Observation resumes from committed snapshots and may omit intermediate progress. Explanation links select
-widgets and source observations. Evidence references apply to the whole response, not individual sentences. Logs,
-environment values, observation JSON, and model text render as text, never executable HTML.
+observations. Observation resumes from committed snapshots and may omit intermediate progress. Explanation links jump
+to the source. Selecting a source from the list keeps the scroll position. Both briefly highlight the observation.
+Evidence references apply to the whole response, not individual sentences. Logs, environment values, observation JSON,
+and model text render as text.
 See [host overview](api.md#host-overview).
 
 ## Diagnostic trace

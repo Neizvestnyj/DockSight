@@ -1,4 +1,6 @@
+import re
 from collections.abc import Mapping
+from typing import Final
 
 from docker.models.containers import Container
 
@@ -11,6 +13,31 @@ from docksight.application.views.schemas import (
     LogAnomalyCard,
 )
 from tests.integration.live_e2e.lab import ComposeLab
+
+_LOG_TERM: Final = re.compile(r"\b(?:logs?|journals?|лог\w*|журнал\w*)\b", re.I)
+_SUMMARY_CLAUSES: Final = re.compile(r"[.!?;\n]+")
+_COVERAGE_LIMIT: Final = re.compile(
+    r"\b(?:unread|unchecked|uncollected|skipped|unavailable|not all)\b"
+    r"|\b(?:log\s+reads?\s+(?:failed|timed\s+out)|failed\s+to\s+(?:read|retrieve|collect))\b"
+    r"|\b(?:coverage\s+(?:is\s+)?(?:limited|incomplete)|(?:limited|incomplete)\s+(?:log\s+)?coverage)\b"
+    r"|\bnot\s+(?:be\s+)?(?:read|checked|collected|available|reviewed|retrieved)\b"
+    r"|\b(?:only.{0,60}\b(?:read|checked|collected|retrieved)|(?:read|checked|collected|retrieved).{0,60}\bonly)\b"
+    r"|\b\u043d\u0435\s+(?:бы(?:л|ла|ли|ло)\s+)?(?:все|прочит\w*|провер\w*|собран\w*|получ\w*|изуч\w*)\b"
+    r"|\b(?:недоступ\w*|пропущ\w*|неполн\w*|не\s+удался)\b"
+    r"|\b\u043d\u0435\s+удалось\s+(?:прочит\w*|провер\w*|\u0441\u043e\u0431\u0440\w*|получ\w*|изуч\w*)\b"
+    r"|\b(?:только.{0,60}\b(?:прочит|провер|собран|получ|изуч)\w*"
+    r"|(?:прочит|провер|собран|получ|изуч)\w*.{0,60}\bт\u043eльк\u043e)\b",
+    re.I,
+)
+
+
+def check_host_log_limit_narrative(answer: DiagnosisResponse) -> None:
+    """Require the summary to acknowledge unfinished or failed log reads when they remain."""
+    overview = answer.host_overview
+    assert overview is not None
+    if any(row.state != "collected" for row in overview.logs):
+        clauses = _SUMMARY_CLAUSES.split(answer.summary)
+        assert any(_LOG_TERM.search(clause) and _COVERAGE_LIMIT.search(clause) for clause in clauses), answer.summary
 
 
 def check_host(answer: DiagnosisResponse, lab: ComposeLab) -> None:
@@ -81,16 +108,27 @@ def _check_logs(answer: DiagnosisResponse, failed: set[str]) -> None:
 def _check_log_coverage(overview: HostInspection, failed: set[str]) -> list[GroupLogResult]:
     """Require explicit skipped coverage while accepting a later successful model-requested fifth read."""
     results = overview.logs
-    assert {row.container_id for row in results} == failed
-    assert len(results) == len(failed)
+    identities = {row.container_id for row in results}
+    assert failed <= identities
+    assert len(results) == len(identities)
     collected = [row for row in results if row.state == "collected"]
-    assert min(4, len(failed)) <= len(collected) <= len(failed)
+    attempted = sum(row.container_id in failed and row.state != "not_collected" for row in results)
+    assert attempted >= min(4, len(failed))
     names = {row.container_id: row.name for row in overview.members}
+    assert identities <= names.keys()
     for result in results:
         assert result.name == names[result.container_id]
-        if result.state != "collected":
-            assert (result.state, result.code, result.evidence_id) == ("not_collected", "host_log_limit", None)
+        _check_log_outcome(result, failed)
     return collected
+
+
+def _check_log_outcome(result: GroupLogResult, review: set[str]) -> None:
+    """Keep failures and automatic skips explicit without assigning evidence to unread logs."""
+    if result.state == "failed":
+        assert result.code and result.evidence_id is None
+    elif result.state == "not_collected":
+        assert result.container_id in review
+        assert (result.code, result.evidence_id) == ("host_log_limit", None)
 
 
 def _check_widgets(answer: DiagnosisResponse, ids: set[str]) -> None:

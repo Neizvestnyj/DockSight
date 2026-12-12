@@ -73,6 +73,16 @@
   padding: 8px 14px;
   font-size: 13px;
 }
+.debug-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  font-size: 12px;
+}
+.debug-choice input {
+  margin: 0;
+}
 .composer-actions {
   display: flex;
   align-items: center;
