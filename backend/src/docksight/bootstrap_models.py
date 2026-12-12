@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Final, Literal
 
 from docksight.adapters.outbound.models.anthropic import AnthropicModel
 from docksight.adapters.outbound.models.catalog import ModelCatalog
-from docksight.adapters.outbound.models.compatible import GEMINI_OPENAI_BASE_URL, CompatibleModel
+from docksight.adapters.outbound.models.compatible import DEEPSEEK_BASE_URL, GEMINI_OPENAI_BASE_URL, CompatibleModel
 from docksight.adapters.outbound.models.ollama import OllamaModel
 from docksight.adapters.outbound.models.openai import OpenAIModel
 from docksight.adapters.outbound.models.status import ModelAvailability
@@ -19,7 +19,7 @@ from docksight.domain.errors import DockSightError, ErrorKind
 if TYPE_CHECKING:
     from docksight.bootstrap import Settings
 
-type Provider = Literal["ollama", "openai", "anthropic", "gemini", "compatible"]
+type Provider = Literal["ollama", "openai", "anthropic", "gemini", "deepseek", "compatible"]
 type Builder = Callable[
     ["Settings", str | None, list[Callable[[], Awaitable[None]]]], tuple[ModelPort, ModelStatusPort]
 ]
@@ -29,6 +29,7 @@ NAMES: Final[dict[Provider, str]] = {
     "openai": "OpenAI",
     "anthropic": "Anthropic",
     "gemini": "Google Gemini",
+    "deepseek": "DeepSeek",
     "compatible": "OpenAI compatible",
 }
 BASES: Final = {
@@ -36,6 +37,7 @@ BASES: Final = {
     "openai": "https://api.openai.com/v1/",
     "anthropic": "https://api.anthropic.com/",
     "gemini": GEMINI_OPENAI_BASE_URL,
+    "deepseek": DEEPSEEK_BASE_URL,
 }
 
 

@@ -1,4 +1,6 @@
+import { DemoClient, demoSystemStatus } from '../src/infrastructure/demo/demo';
 import { openDemo } from './helpers/demo';
+import { savedApi } from './helpers/saved-api';
 import { chooseOption } from './helpers/select';
 import { expect, test } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
@@ -73,4 +75,50 @@ test('disables selection during a diagnostic turn and resets it after page reloa
   await page.reload();
   await page.getByRole('button', { name: 'Explore Demo' }).click();
   await expect(trigger).toContainText('qwen3.5:9b');
+});
+
+test('selects DeepSeek from the configured API catalog and displays its status', async ({ page }) => {
+  await savedApi(page);
+  const provider = 'deepseek';
+  const model = 'deepseek-flash';
+  const providers = await new DemoClient().modelProviders(new AbortController().signal);
+  await page.route('**/api/v1/model-providers', (route) =>
+    route.fulfill({
+      json: {
+        ...providers,
+        providers: providers.providers.map((row) => (row.id === provider ? { ...row, configured: true } : row)),
+      },
+    }),
+  );
+  await page.route('**/api/v1/model-providers/deepseek/models', (route) =>
+    route.fulfill({
+      json: {
+        schema_version: 1,
+        provider,
+        models: [{ id: model }],
+        state: 'ready',
+        code: 'ok',
+        checked_at: new Date().toISOString(),
+        refreshing: false,
+      },
+    }),
+  );
+  await page.route(/\/api\/v1\/system\/status(?:\?|$)/, (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const status = demoSystemStatus(query.get('host'));
+    if (query.get('provider') === provider) {
+      expect(query.get('model')).toBe(model);
+      return route.fulfill({ json: { ...status, provider, model } });
+    }
+    return route.fulfill({ json: status });
+  });
+  await page.goto('/');
+  const trigger = page.getByRole('button', { name: /Choose model/ });
+  await trigger.click();
+  const picker = page.getByRole('dialog', { name: 'Choose model' });
+  await chooseOption(picker.getByRole('combobox', { name: 'Provider' }), provider);
+  await picker.getByRole('button', { name: model }).click();
+  await expect(trigger).toContainText(model);
+  await page.getByRole('button', { name: 'System status' }).click();
+  await expect(page.getByRole('dialog', { name: 'System status' })).toContainText('DeepSeek · deepseek-flash');
 });

@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, ValidationError
 from docksight.application.ports.status import CheckCode, ProbeResult
 
 MAX_METADATA_BYTES: Final = 262144
+_CATALOG_PROVIDERS: Final = frozenset({"compatible", "deepseek"})
 
 
 class _ModelId(BaseModel):
@@ -67,7 +68,7 @@ class ModelAvailability:
         body: dict[str, str] | None = None
         if self.provider == "ollama":
             method, path, body = "POST", "api/show", {"model": self.model}
-        elif self.provider == "compatible":
+        elif self.provider in _CATALOG_PROVIDERS:
             path = "models"
         elif self.provider == "anthropic":
             path = f"v1/{path}"
@@ -85,7 +86,7 @@ class ModelAvailability:
         """Recognize metadata rather than treating any HTTP 200 page as a valid model."""
         reachable = ProbeResult("available", "ok")
         try:
-            if self.provider == "compatible":
+            if self.provider in _CATALOG_PROVIDERS:
                 catalog = _Catalog.model_validate_json(content)
                 if self.model not in {item.id for item in catalog.data}:
                     return reachable, ProbeResult("not_checked", "model_not_listed")
@@ -106,7 +107,7 @@ class ModelAvailability:
         if status == 403:
             return reachable, ProbeResult("not_checked", "metadata_forbidden")
         if status in {404, 405, 501}:
-            if status == 404 and self.provider != "compatible":
+            if status == 404 and self.provider not in _CATALOG_PROVIDERS:
                 return reachable, ProbeResult("unavailable", "model_not_found")
             return ProbeResult("not_checked", "unsupported"), ProbeResult("not_checked", "unsupported")
         if status == 401:

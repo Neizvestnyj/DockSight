@@ -80,6 +80,7 @@ Keep your existing API token and browser settings.
 | OpenAI         | [OpenAI](../examples/providers/openai.env.example)                |
 | Anthropic      | [Anthropic](../examples/providers/anthropic.env.example)          |
 | Gemini         | [Gemini](../examples/providers/gemini.env.example)                |
+| DeepSeek       | [DeepSeek](../examples/providers/deepseek.env.example)            |
 | Compatible API | [Compatible server](../examples/providers/compatible.env.example) |
 
 Cloud providers receive the sanitized Docker evidence selected during diagnosis. Redaction may miss secrets.
@@ -91,12 +92,10 @@ Review what your workload writes to logs.
 `DOCKSIGHT_MODEL_API_KEY` for its credentials, and `DOCKSIGHT_MODEL_STRUCTURED_OUTPUT` for its output mode.
 Requests without a model selection use this connection.
 
-OpenAI, Anthropic, and Gemini also accept `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY`, respectively.
-The corresponding `DOCKSIGHT_OPENAI_API_KEY`, `DOCKSIGHT_ANTHROPIC_API_KEY`, or `DOCKSIGHT_GEMINI_API_KEY` takes
-precedence
-over the standard name. `DOCKSIGHT_MODEL_API_KEY` overrides both for the default model. These settings load from the
-root
-`.env` file or environment variables. The compatible provider uses only `DOCKSIGHT_MODEL_API_KEY` or
+OpenAI, Anthropic, Gemini, and DeepSeek accept `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, and
+`DEEPSEEK_API_KEY`, respectively. The corresponding `DOCKSIGHT_`-prefixed provider key takes precedence.
+`DOCKSIGHT_MODEL_API_KEY` overrides both for the default model. These settings load from the root `.env` file or
+environment variables. The compatible provider uses only `DOCKSIGHT_MODEL_API_KEY` or
 `DOCKSIGHT_COMPATIBLE_API_KEY`. It never sends another provider's key.
 
 ### Additional providers
@@ -110,6 +109,7 @@ default connection:
 | OpenAI         | `DOCKSIGHT_OPENAI_API_KEY` or `OPENAI_API_KEY`       | `DOCKSIGHT_OPENAI_BASE_URL`                                              |
 | Anthropic      | `DOCKSIGHT_ANTHROPIC_API_KEY` or `ANTHROPIC_API_KEY` | `DOCKSIGHT_ANTHROPIC_BASE_URL`                                           |
 | Gemini         | `DOCKSIGHT_GEMINI_API_KEY` or `GEMINI_API_KEY`       | `DOCKSIGHT_GEMINI_BASE_URL`, `DOCKSIGHT_GEMINI_STRUCTURED_OUTPUT`        |
+| DeepSeek       | `DOCKSIGHT_DEEPSEEK_API_KEY` or `DEEPSEEK_API_KEY`   | `DOCKSIGHT_DEEPSEEK_BASE_URL`                                             |
 | Compatible API | `DOCKSIGHT_COMPATIBLE_BASE_URL`                      | `DOCKSIGHT_COMPATIBLE_API_KEY`, `DOCKSIGHT_COMPATIBLE_STRUCTURED_OUTPUT` |
 
 For additional Gemini or compatible endpoints that require schema output through a forced tool, set their
@@ -119,6 +119,11 @@ when that provider is not the default. The default uses `DOCKSIGHT_MODEL_*`.
 
 The browser selects provider/model identities and cannot submit endpoints or keys. Selection affects the next
 question and its status check. Sessions, prepared actions, and the global turn concurrency budget remain shared.
+
+DeepSeek uses Chat Completions at `https://api.deepseek.com/` by default. DockSight disables thinking to force a
+structured result through a named tool. [API reference](https://api-docs.deepseek.com/api/create-chat-completion/)
+
+Set `DOCKSIGHT_MODEL=deepseek-flash` when using DeepSeek as the default provider.
 
 ### Model catalogs
 
@@ -172,8 +177,8 @@ Anthropic models with preserved thinking that can reject rewritten prefixes use 
 phases change the tools available to the model. DockSight also applies its budget to other known windows where native
 compaction is unavailable. See [Anthropic's prefix checks](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks).
 
-Set `DOCKSIGHT_MODEL_CONTEXT_LIMITS` to a JSON object keyed by the OpenAI, Anthropic, Gemini, or compatible generation
-base URL and exact model ID.
+Set `DOCKSIGHT_MODEL_CONTEXT_LIMITS` to a JSON object keyed by the generation base URL and exact model ID.
+It supports OpenAI, Anthropic, Gemini, DeepSeek, and compatible endpoints.
 Set `scope` to `input` for a separate input limit. In that scope, `output_tokens` can set an independent ceiling.
 Set `scope` to `total` for a shared window, which uses the same reservation rule as Ollama. If neither the provider
 adapter nor the configuration supplies a limit, the usual history and tool bounds apply and the window is unknown.

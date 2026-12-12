@@ -3,6 +3,7 @@ import sharedStyles from '../../../shared/ui/Shared.module.css';
 import controlStyles from '../../../shared/ui/Controls.module.css';
 import { Activity, LoaderCircle, RefreshCw, ArrowRight } from 'lucide-react';
 import type { CheckState, DependencyCheck } from '../../../shared/contracts/contracts';
+import { providerNames } from '../../../shared/contracts/model-contracts';
 import { utc } from '../../../shared/lib/format';
 import { useLocale } from '../../../shared/i18n/locale';
 import type { MessageKey } from '../../../shared/i18n/messages';
@@ -83,13 +84,6 @@ export function SystemStatusPanel({
   const { t } = useLocale();
   const data = status.data;
   const feedback = statusFeedback(status);
-  const providerNames = {
-    ollama: 'Ollama',
-    openai: 'OpenAI',
-    anthropic: 'Anthropic',
-    gemini: 'Gemini',
-    compatible: 'OpenAI-compatible',
-  } as const;
   const dependency = (check?: DependencyCheck) => ({
     state: check?.state ?? 'not_checked',
     reason: check ? checkReasons[check.code] : ('Not checked' as MessageKey),

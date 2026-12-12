@@ -203,6 +203,7 @@ and `/health/ready` also requires completed startup recovery and healthy storage
 ## Model selection
 
 `GET /model-providers` returns the default selection and configured provider metadata without a provider request.
+Provider IDs include `ollama`, `openai`, `anthropic`, `gemini`, `deepseek`, and `compatible`.
 `GET /model-providers/{provider}/models` returns `models: [{id}]`, state (`ready`, `stale`, or `unavailable`), a safe
 `code`, nullable `checked_at`, and `refreshing`. A stale read can return the previous catalog while a refresh runs.
 `refresh=true` requests a refresh and shares any fetch already in flight.

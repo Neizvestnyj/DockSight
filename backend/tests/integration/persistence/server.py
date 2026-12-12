@@ -88,7 +88,12 @@ async def serve(directory: Path, port: int, origin: str | None) -> None:
 def main() -> None:
     """Start only the directory and port explicitly assigned by the owning test."""
     for name in tuple(os.environ):
-        if name.startswith("DOCKSIGHT_") or name in {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"}:
+        if name.startswith("DOCKSIGHT_") or name in {
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "GEMINI_API_KEY",
+            "DEEPSEEK_API_KEY",
+        }:
             del os.environ[name]
     parser = argparse.ArgumentParser()
     parser.add_argument("--directory", type=Path, required=True)

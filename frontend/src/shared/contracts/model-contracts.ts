@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const providerIdSchema = z.enum(['ollama', 'openai', 'anthropic', 'gemini', 'compatible']);
+export const providerIdSchema = z.enum(['ollama', 'openai', 'anthropic', 'gemini', 'deepseek', 'compatible']);
 export const modelSelectionSchema = z.strictObject({
   provider: providerIdSchema,
   model: z.string().min(1).max(256),
@@ -17,7 +17,7 @@ export const modelProvidersSchema = z.strictObject({
         default_model: z.string().min(1).max(256).nullable(),
       }),
     )
-    .max(5)
+    .max(providerIdSchema.options.length)
     .refine((rows) => new Set(rows.map((row) => row.id)).size === rows.length),
 });
 export const modelCatalogSchema = z.strictObject({
@@ -40,5 +40,6 @@ export const providerNames: Record<ProviderId, string> = {
   openai: 'OpenAI',
   anthropic: 'Anthropic',
   gemini: 'Gemini',
+  deepseek: 'DeepSeek',
   compatible: 'OpenAI-compatible',
 };

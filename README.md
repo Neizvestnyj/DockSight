@@ -20,7 +20,7 @@ Each action requires confirmation.
 - Container state, healthchecks, logs, metrics, allowlisted environment values, and Compose context.
 - Follow-up questions within one Docker host, with fresh observations on each turn.
 - Saved API chats, acknowledged drafts, and first-party session recovery after refresh.
-- Local Ollama, OpenAI, Anthropic, Gemini, and compatible APIs.
+- Local Ollama, OpenAI, Anthropic, Gemini, DeepSeek, and compatible APIs.
 - Read-only model tools and expiring action IDs prepared by the backend.
 
 Model explanations can be wrong. Valid evidence references do not prove a root-cause claim.
@@ -145,7 +145,7 @@ Settings are loaded from environment variables or the root `.env` file.
 |----------------------------|----------------------------------------------------------------------|
 | `DOCKSIGHT_API_TOKEN`      | Bearer token, at least 24 characters                                 |
 | `DOCKSIGHT_API_TOKENS`     | Optional named tokens for several operators, as a JSON object        |
-| `DOCKSIGHT_PROVIDER`       | `ollama` (default), `openai`, `anthropic`, `gemini`, or `compatible` |
+| `DOCKSIGHT_PROVIDER`       | `ollama` (default), `openai`, `anthropic`, `gemini`, `deepseek`, or `compatible` |
 | `DOCKSIGHT_MODEL`          | Model name (default: `qwen3.5:9b`)                                   |
 | `DOCKSIGHT_MODEL_BASE_URL` | Custom model endpoint                                                |
 | `DOCKSIGHT_MODEL_API_KEY`  | Credentials for the selected provider                                |

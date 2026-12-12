@@ -4,12 +4,12 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from ipaddress import ip_address
 from pathlib import Path
-from typing import Annotated, Final, Literal, Self
+from typing import Annotated, Final, Literal, Self, cast
 from urllib.parse import urlparse
 
 import httpx
 from anthropic import AsyncAnthropic
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, Omit
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -18,7 +18,7 @@ from docksight.adapters.outbound.docker.hosts import load_hosts
 from docksight.adapters.outbound.docker.runtime import DockerRuntime
 from docksight.adapters.outbound.models.anthropic import AnthropicModel
 from docksight.adapters.outbound.models.catalog import GEMINI_METADATA_BASE_URL, GeminiModelLimits
-from docksight.adapters.outbound.models.compatible import GEMINI_OPENAI_BASE_URL, CompatibleModel
+from docksight.adapters.outbound.models.compatible import DEEPSEEK_BASE_URL, GEMINI_OPENAI_BASE_URL, CompatibleModel
 from docksight.adapters.outbound.models.ollama import OllamaModel
 from docksight.adapters.outbound.models.openai import OpenAIModel
 from docksight.adapters.outbound.models.status import ModelAvailability
@@ -76,7 +76,7 @@ class Settings(BaseSettings):
 
     api_token: SecretStr = SecretStr("")
     api_tokens: dict[str, SecretStr] = Field(default_factory=dict, max_length=32)
-    provider: Literal["ollama", "openai", "anthropic", "compatible", "gemini"] = "ollama"
+    provider: Literal["ollama", "openai", "anthropic", "compatible", "gemini", "deepseek"] = "ollama"
     model: str = Field(default="qwen3.5:9b", min_length=1, max_length=256)
     model_base_url: str | None = None
     model_debug_trace: bool = False
@@ -91,16 +91,20 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = Field(
         default=None, validation_alias=AliasChoices("DOCKSIGHT_GEMINI_API_KEY", "GEMINI_API_KEY")
     )
+    deepseek_api_key: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("DOCKSIGHT_DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY")
+    )
     compatible_api_key: SecretStr | None = None
     ollama_api_key: SecretStr | None = None
     openai_base_url: str | None = None
     anthropic_base_url: str | None = None
     gemini_base_url: str | None = None
+    deepseek_base_url: str | None = None
     compatible_base_url: str | None = None
     ollama_base_url: str | None = None
     compatible_structured_output: Literal["native", "tool"] = "native"
     gemini_structured_output: Literal["native", "tool"] = "native"
-    provider_fallback_models: dict[str, tuple[str, ...]] = Field(default_factory=dict, max_length=5)
+    provider_fallback_models: dict[str, tuple[str, ...]] = Field(default_factory=dict, max_length=6)
     hosts_file: str | None = None
     cors_origins: tuple[str, ...] = ()
     browser_origin: str | None = Field(default=None, min_length=1, max_length=2048)
@@ -173,7 +177,7 @@ class Settings(BaseSettings):
     def validate_fallbacks(cls, value: dict[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
         """Bound explicit provider aliases independently of external metadata availability."""
         for provider, models in value.items():
-            if provider not in {"ollama", "openai", "anthropic", "gemini", "compatible"}:
+            if provider not in {"ollama", "openai", "anthropic", "gemini", "deepseek", "compatible"}:
                 raise ValueError("Unknown fallback provider")
             if len(models) > 100 or any(not model or len(model) > 256 for model in models):
                 raise ValueError("Provider fallback models require at most 100 bounded model IDs")
@@ -184,6 +188,7 @@ class Settings(BaseSettings):
         "openai_base_url",
         "anthropic_base_url",
         "gemini_base_url",
+        "deepseek_base_url",
         "compatible_base_url",
         "ollama_base_url",
     )
@@ -322,17 +327,20 @@ def _openai_model(
             raise ValueError("Compatible providers require DOCKSIGHT_MODEL_BASE_URL")
         key = key or "local-no-key"
     if not key:
-        if settings.provider == "gemini":
-            raise ValueError("Configure DOCKSIGHT_MODEL_API_KEY or GEMINI_API_KEY")
-        raise ValueError("Configure DOCKSIGHT_MODEL_API_KEY or OPENAI_API_KEY")
-    base_url = settings.model_base_url
-    if settings.provider == "gemini":
-        base_url = base_url or GEMINI_OPENAI_BASE_URL
+        raise ValueError(f"Configure DOCKSIGHT_MODEL_API_KEY or {settings.provider.upper()}_API_KEY")
+    base_url = settings.model_base_url or {
+        "gemini": GEMINI_OPENAI_BASE_URL,
+        "deepseek": DEEPSEEK_BASE_URL,
+    }.get(settings.provider)
     client = AsyncOpenAI(
         api_key=key,
         base_url=base_url,
         timeout=settings.model_timeout,
         max_retries=0,
+        # The SDK honors Omit in default headers, although its constructor annotation only allows strings.
+        default_headers=cast(Mapping[str, str], {"OpenAI-Organization": Omit(), "OpenAI-Project": Omit()})
+        if settings.provider == "deepseek"
+        else None,
     )
     closers.append(client.close)
     probe = _build_probe(settings, str(client.base_url), {**client.auth_headers, **client.default_headers}, closers)
@@ -347,6 +355,7 @@ def _openai_model(
         settings.model,
         settings.model_max_tokens,
         settings.model_structured_output,
+        deepseek=settings.provider == "deepseek",
         require_tool_signatures=settings.provider == "gemini",
         configured_limits=limits,
         metadata_limits=_gemini_metadata(settings.provider, endpoint, key, closers),
@@ -359,8 +368,8 @@ def _build_model(
     """Validate model capabilities and register the selected client's cleanup."""
     if not settings.model_supports_tools:
         raise ValueError("Docker diagnostics require a model with tool-calling support")
-    if settings.model_structured_output == "tool" and settings.provider not in {"compatible", "gemini"}:
-        raise ValueError("Tool-based structured output requires provider=compatible or provider=gemini")
+    if settings.model_structured_output == "tool" and settings.provider not in {"compatible", "gemini", "deepseek"}:
+        raise ValueError("Tool-based structured output requires a compatible, Gemini, or DeepSeek provider")
     if settings.provider == "ollama":
         client = httpx.AsyncClient(
             base_url=settings.model_base_url or "http://127.0.0.1:11434",
@@ -435,6 +444,7 @@ def build_components(
                 settings.openai_api_key,
                 settings.anthropic_api_key,
                 settings.gemini_api_key,
+                settings.deepseek_api_key,
                 settings.compatible_api_key,
                 settings.ollama_api_key,
             )

@@ -164,7 +164,7 @@ backend/src/docksight/
     inbound/http/        # Routes, HTTP schemas, auth, error mapping, SSE
     outbound/
       docker/            # SDK connections, mapping, port implementations
-      models/            # Ollama, OpenAI, Anthropic, Gemini/compatible API adapters
+      models/            # Ollama, OpenAI, Anthropic, and Chat Completions adapters
       memory/            # Explicit transient history, actions, and browser sessions
       persistence/       # SQLite ORM, migrations, lock, recovery, authoritative action audit
       audit.py           # Best-effort structured action audit mirror

@@ -105,6 +105,7 @@ async def _reconcile(database: PersistentDatabase, arguments: argparse.Namespace
             settings.openai_api_key,
             settings.anthropic_api_key,
             settings.gemini_api_key,
+            settings.deepseek_api_key,
             settings.compatible_api_key,
             settings.ollama_api_key,
         )
