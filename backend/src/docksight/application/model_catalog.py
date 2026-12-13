@@ -40,7 +40,7 @@ class ProvidersView(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     schema_version: Literal[1] = 1
     default: ModelSelection
-    providers: tuple[ProviderView, ...] = Field(max_length=5)
+    providers: tuple[ProviderView, ...] = Field(max_length=6)
 
 
 class CatalogView(BaseModel):

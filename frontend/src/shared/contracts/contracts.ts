@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { ModelSelection } from './model-contracts';
+import { providerIdSchema, type ModelSelection } from './model-contracts';
 
 export const metricsSchema = z.object({
   cpu_percent: z.number().nullable(),
@@ -360,7 +360,7 @@ const dependencyCheckSchema = z.strictObject({
 export const systemStatusSchema = z.strictObject({
   schema_version: z.literal(1),
   host: z.string().max(64).nullable(),
-  provider: z.enum(['ollama', 'openai', 'anthropic', 'compatible', 'gemini']),
+  provider: providerIdSchema,
   model: z.string().min(1).max(256),
   docker: dependencyCheckSchema,
   provider_check: dependencyCheckSchema,

@@ -22,16 +22,28 @@ from tests.fakes import FakeRuntime, ScriptedModel
 
 def test_standard_provider_keys_load_from_dotenv(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Dotenv credentials configure secondary providers without relying on process environment mutation."""
-    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "DOCKSIGHT_OPENAI_API_KEY"):
+    for name in (
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "DOCKSIGHT_OPENAI_API_KEY",
+        "DOCKSIGHT_DEEPSEEK_API_KEY",
+    ):
         monkeypatch.delenv(name, raising=False)
     env_file = tmp_path / ".env"
     env_file.write_text(
         "OPENAI_API_KEY=openai-dotenv\nANTHROPIC_API_KEY=anthropic-dotenv\nGEMINI_API_KEY=gemini-dotenv\n"
+        "DEEPSEEK_API_KEY=deepseek-dotenv\n"
     )
     settings = Settings(state_backend="memory", api_token="test-token-at-least-24-chars", _env_file=env_file)
     assert settings.openai_api_key.get_secret_value() == "openai-dotenv"
     assert settings.anthropic_api_key.get_secret_value() == "anthropic-dotenv"
     assert settings.gemini_api_key.get_secret_value() == "gemini-dotenv"
+    assert settings.deepseek_api_key.get_secret_value() == "deepseek-dotenv"
+    env_file.write_text("DEEPSEEK_API_KEY=deepseek-dotenv\nDOCKSIGHT_DEEPSEEK_API_KEY=deepseek-prefixed\n")
+    settings = Settings(state_backend="memory", api_token="test-token-at-least-24-chars", _env_file=env_file)
+    assert settings.deepseek_api_key.get_secret_value() == "deepseek-prefixed"
 
 
 @pytest.mark.parametrize("models", [{"unknown": ["x"]}, {"openai": [""]}, {"openai": ["x"] * 101}])
@@ -82,15 +94,18 @@ async def test_gemini_wiring_uses_google_credentials_and_endpoint(
         await components.close()
 
 
-def test_gemini_requires_its_own_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+@pytest.mark.parametrize("provider", ["gemini", "deepseek"])
+def test_cloud_chat_provider_requires_its_own_credentials(monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
+    key_name = f"{provider.upper()}_API_KEY"
+    monkeypatch.delenv(key_name, raising=False)
+    monkeypatch.delenv(f"DOCKSIGHT_{key_name}", raising=False)
     monkeypatch.delenv("DOCKSIGHT_MODEL_API_KEY", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "unrelated-openai-key")
     settings = Settings(
-        state_backend="memory", api_token="test-token-at-least-24-chars", provider="gemini", _env_file=None
+        state_backend="memory", api_token="test-token-at-least-24-chars", provider=provider, _env_file=None
     )
     runtime = FakeRuntime()
-    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
+    with pytest.raises(ValueError, match=key_name):
         build_components(settings, reader=runtime, writer=runtime)
 
 

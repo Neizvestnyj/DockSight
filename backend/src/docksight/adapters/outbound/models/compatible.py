@@ -28,6 +28,7 @@ from docksight.application.ports.models import (
 from docksight.domain.diagnostics import JsonObject
 from docksight.domain.errors import DockSightError, ErrorKind
 
+DEEPSEEK_BASE_URL: Final = "https://api.deepseek.com/"
 GEMINI_OPENAI_BASE_URL: Final = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
 
@@ -99,6 +100,7 @@ class CompatibleModel:
         max_tokens: int = 4096,
         structured_output: Literal["native", "tool"] = "native",
         *,
+        deepseek: bool = False,
         require_tool_signatures: bool = False,
         configured_limits: Mapping[str, ModelLimits] | None = None,
         metadata_limits: GeminiModelLimits | None = None,
@@ -107,7 +109,8 @@ class CompatibleModel:
         self.client = client
         self.model = model
         self.max_tokens = max_tokens
-        self.structured_output = structured_output
+        self.structured_output = "tool" if deepseek else structured_output
+        self._deepseek = deepseek
         self.require_tool_signatures = require_tool_signatures
         self._configured_limits = dict(configured_limits or {})
         self._metadata_limits = metadata_limits
@@ -123,7 +126,7 @@ class CompatibleModel:
                     "name": tool.name,
                     "description": tool.description,
                     "parameters": strict_schema(tool.parameters),
-                    "strict": True,
+                    **({} if self._deepseek else {"strict": True}),
                 },
             }
             for tool in tools
@@ -171,7 +174,7 @@ class CompatibleModel:
     ) -> dict[str, Any]:
         """Build the parameters used for generation and for preflight measurement."""
         functions, choice, response_format = self._output_options(tools, schema)
-        return {
+        parameters = {
             "model": self.model,
             "messages": _messages(messages, self.require_tool_signatures),
             "tools": functions,
@@ -180,6 +183,9 @@ class CompatibleModel:
             "max_tokens": output_limit(limits, self.max_tokens),
             "temperature": 0,
         }
+        if self._deepseek:
+            parameters["thinking"] = {"type": "disabled"}
+        return parameters
 
     async def assess(
         self,
@@ -216,6 +222,7 @@ class CompatibleModel:
                 max_tokens=parameters["max_tokens"],
                 temperature=parameters["temperature"],
                 stream=False,
+                extra_body={"thinking": parameters["thinking"]} if "thinking" in parameters else None,
             )
             reply = _reply(response, has_schema and self.structured_output == "tool")
             return self._with_context(reply, limits)

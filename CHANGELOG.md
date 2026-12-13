@@ -4,6 +4,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Date new releases by the latest commit for that version. Version links show the corresponding changes.
 
+## [1.3.0] - 2026-12-13
+
+### Added
+
+- DeepSeek API support in the model selector, with model discovery, status checks, and structured Docker diagnoses.
+
+### Changed
+
+- Streamline the quick start and add reference tables for browser deployment, verification, and recovery.
+
 ## [1.2.0] - 2026-12-12
 
 ### Added
@@ -463,6 +473,7 @@ Date new releases by the latest commit for that version. Version links show the 
 - Prepared actions are bound to the caller and exact target. Unknown mutation outcomes block conflicting actions.
   Runtime mutations are never retried automatically.
 
+[1.3.0]: https://github.com/Neizvestnyj/DockSight/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Neizvestnyj/DockSight/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Neizvestnyj/DockSight/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Neizvestnyj/DockSight/compare/b7edadae82e4dbb6ee15c84ff77725599f5e7838...v1.0.0

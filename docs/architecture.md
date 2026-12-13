@@ -106,10 +106,18 @@ input failure without closing unrelated writes. Container display labels are red
 rejected instead of changing an exact lookup.
 
 `Components.start` initializes storage before readiness. Initialization acquires the lock, checks integrity/schema,
-applies packaged forward migrations, and atomically recovers abandoned turns/actions and obsolete browser sessions.
-Running turns become `interrupted`, release reservations, and never resume generation automatically. Claims without a
-dispatch marker become failed. Dispatch markers become indeterminate and retain their target blocks. Unsupported
-schemas or failed migration/recovery refuse readiness. Maintenance opens separately without server initialization.
+applies packaged forward migrations, and atomically recovers abandoned work and obsolete browser sessions.
+
+| State before recovery                                    | Result at startup                                                                |
+|----------------------------------------------------------|----------------------------------------------------------------------------------|
+| Abandoned running turn                                   | Marks it `interrupted` and releases its reservation without resuming generation. |
+| Abandoned claim without a dispatch marker                | Records a failure before dispatch.                                               |
+| Abandoned action with a dispatch marker                  | Records an indeterminate outcome and keeps the target block.                     |
+| Unsupported schema, failed migration, or failed recovery | Refuses readiness.                                                               |
+
+A committed dispatch marker keeps the block even if the SDK call never reached Docker.
+Maintenance opens separately without server initialization. See
+[recovery and maintenance procedures](configuration.md#offline-status-backup-and-migration).
 
 `TurnRunner` owns shielded acceptance and worker registration independently of HTTP requests. Acceptance saves the
 submission receipt, running turn, actor/host scope, workspace revision, and storage reservation together. One diagnostic
@@ -164,7 +172,7 @@ backend/src/docksight/
     inbound/http/        # Routes, HTTP schemas, auth, error mapping, SSE
     outbound/
       docker/            # SDK connections, mapping, port implementations
-      models/            # Ollama, OpenAI, Anthropic, Gemini/compatible API adapters
+      models/            # Ollama, OpenAI, Anthropic, and Chat Completions adapters
       memory/            # Explicit transient history, actions, and browser sessions
       persistence/       # SQLite ORM, migrations, lock, recovery, authoritative action audit
       audit.py           # Best-effort structured action audit mirror

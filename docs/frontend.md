@@ -31,9 +31,9 @@ offers sign-in or explicit **Explore Demo**. A network failure offers retry. If 
 response, the sign-in screen explains that the session is no longer valid. Demo is labeled and uses fictional data,
 separate transport, and no Docker or model calls. Its history lives in the tab.
 
-Same-origin sign-in exchanges a bearer token for an opaque HttpOnly cookie. JavaScript keeps the session identity and
-CSRF value in memory. Sign-out revokes the session without deleting history or stopping accepted diagnoses. Other tabs
-lose authority on their next request or observer check.
+Same-origin sign-in exchanges a bearer token for an opaque HttpOnly cookie and clears the token input. JavaScript
+keeps the session identity and CSRF value in memory. Sign-out revokes the session without deleting history or stopping
+accepted diagnoses. Other tabs lose authority on their next request or observer check.
 
 Separate-origin bearer access omits cookies and requires reconnecting after refresh. See
 [public-origin setup](configuration.md#public-origin-and-proxy-setup).
@@ -60,10 +60,10 @@ cannot remove a running diagnosis. Server action protection survives history del
 nonblank draft or an explicit diagnosis creates a saved chat. Drafts with text remain in history.
 
 Draft writes are serialized, revisioned, and scheduled after 300 ms of inactivity. Text typed during initial chat
-creation remains in the tab until the matching server acknowledgement, then enters normal revisioned saving. Reload
-restores acknowledged data only. Navigation waits for pending saves. A failure or conflict preserves the local draft and
-workspace. The operator explicitly retries, reloads the saved draft, or chooses to use the local draft. Focus reads do
-not silently rebase a dirty workspace revision.
+creation remains in the tab until the matching server acknowledgement, then enters normal revisioned saving.
+**Draft saved** confirms a server acknowledgement. Reload restores acknowledged data only. Navigation waits for
+pending saves. A failure or conflict preserves the local draft and workspace. The operator explicitly retries, reloads
+the saved draft, or chooses to use the local draft. Focus reads do not silently rebase a dirty workspace revision.
 
 Saved host, model, scope, container selection, and view come from the server workspace. Selecting a saved chat from the
 sidebar opens its diagnostics directly, even if its last view was a container. A removed host or model leaves
@@ -77,11 +77,16 @@ See [saved investigations and workspaces](api.md#saved-investigations-and-worksp
 Submitting a question waits for pending workspace saves. Clarification continues the saved original question using its
 exact observed target and parent revision. Earlier turns remain available independently of model context.
 
-An accepted turn belongs to the backend. Refresh, focus, and reconnect read and observe that same turn without
-resubmitting it. Navigation or disconnect detaches observation without cancelling accepted work. Only explicit
-**Stop diagnosis** cancels the exact active turn. A late Stop response cannot detach a newer turn. A lost submission
-response is recovered through history reads. If recovery is unavailable, check history before submitting manually.
-After backend restart, abandoned turns are marked interrupted rather than resumed.
+| Event                        | Client behavior                                                                                  | Backend behavior                                      |
+|------------------------------|--------------------------------------------------------------------------------------------------|-------------------------------------------------------|
+| Refresh, focus, or reconnect | Reads and observes the same accepted turn without resubmitting.                                  | Continues accepted work.                              |
+| Navigation or disconnect     | Detaches observation.                                                                            | Continues accepted work.                              |
+| **Stop diagnosis**           | Requests cancellation for the exact active turn. A late response leaves any newer turn attached. | Saves the winning terminal state.                     |
+| Lost submission response     | Reads history to recover the accepted turn.                                                      | Retains the accepted turn.                            |
+| Backend restart              | Reads the saved terminal state on reconnect.                                                     | Marks abandoned turns `interrupted` without resuming. |
+
+If recovery after a lost response is unavailable, check history before submitting manually.
+See the [acceptance, observation, and Stop sequence](api.md#turn-acceptance-and-stop).
 
 The composer ring follows the accepted turn's model and latest context measurement. When idle, it uses the newest
 loaded measurement for the selected provider and model. Opening an earlier answer leaves the ring on the active turn.
